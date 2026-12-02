@@ -1,6 +1,6 @@
 # Scan storage and delivery: spec
 
-> **Status: planned, not implemented.** This is the target design from the map [#9](https://github.com/Bene97Kiel/vimu_payload/issues/9), settled in tickets #10–#21 (2026-11-15). [`ARCHITECTURE.md`](./ARCHITECTURE.md) describes what is built today; update it as each part of this spec lands. Turn this spec into implementation tickets with `/mattpocock-skills:to-tickets`.
+> **Status: planned, mostly not implemented.** Build step 2's store (Garage, `garage-init`, Caddy) landed in #28, see `ARCHITECTURE.md` §4.1. This is the target design from the map [#9](https://github.com/Bene97Kiel/vimu_payload/issues/9), settled in tickets #10–#21 (2026-11-15). [`ARCHITECTURE.md`](./ARCHITECTURE.md) describes what is built today; update it as each part of this spec lands. Turn this spec into implementation tickets with `/mattpocock-skills:to-tickets`.
 >
 > Vocabulary: [`GLOSSARY.md`](../GLOSSARY.md) (Scan, Rendition, Source, Game asset, Preview, Poster, UserValuable, Grant, Owner). Hard-to-reverse choices: [`docs/adr/`](../docs/adr/).
 
