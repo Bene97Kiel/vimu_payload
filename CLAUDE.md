@@ -11,3 +11,17 @@ Read `architecture/ARCHITECTURE.md` before planning, recommending or implementin
 - When a change alters the architecture (collections, access rules, endpoints, auth, storage, app integration), update `ARCHITECTURE.md` in the same change and note if the diagram needs updating.
 - Use the vocabulary in `GLOSSARY.md` (Scan, Rendition, Game asset, Preview, Poster, UserValuable, Grant, Owner).
 - Respect the decisions in `docs/adr/`. Planned work on Scan storage and delivery is specified in `architecture/scan-storage-spec.md` and not implemented yet.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for Bene97Kiel/vimu_payload, used through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
