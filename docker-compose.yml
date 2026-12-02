@@ -28,6 +28,59 @@ services:
     logging:
       driver: none
 
+  # Object store (scan-storage-spec §3.1). RPC (3901) and admin (3903) are never published;
+  # S3 (3900) and web (3902) are reachable only on the compose network, through Caddy.
+  garage:
+    image: dxflrs/garage:v2.5.0
+    command: ['/garage', 'server', '--single-node']
+    restart: unless-stopped
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set in .env}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set in .env}
+    volumes:
+      - ./docker/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+
+  # One-shot: key, buckets, website access, CORS, lifecycle. Safe to run again.
+  garage-init:
+    image: node:22.23.5-alpine
+    command: ['node', '/scripts/garage-init.mjs']
+    restart: 'no'
+    depends_on:
+      - garage
+    environment:
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set in .env}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:?set in .env}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set in .env}
+      NEXT_PUBLIC_SERVER_URL: ${NEXT_PUBLIC_SERVER_URL:?set in .env}
+    volumes:
+      - ./scripts/garage-init.mjs:/scripts/garage-init.mjs:ro
+
+  # The only way in from outside. 3900/3902 serve the dev LAN addresses, 80/443 the server's subdomains.
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    depends_on:
+      - garage
+    ports:
+      - '80:80'
+      - '443:443'
+      - '3900:3900'
+      - '3902:3902'
+    environment:
+      S3_ENDPOINT: ${S3_ENDPOINT:?set in .env}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:?set in .env}
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      default:
+        # Payload and the worker reach the store under the hostname they sign with (ADR 0001).
+        aliases:
+          - ${S3_HOST:?set in .env}
+
   # Uncomment the following to use postgres
   # postgres:
   #   restart: always
@@ -41,3 +94,7 @@ volumes:
   data:
   # pgdata:
   node_modules:
+  garage-meta:
+  garage-data:
+  caddy-data:
+  caddy-config:

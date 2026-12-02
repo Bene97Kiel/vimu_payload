@@ -4,7 +4,8 @@
 > **Backend:** `vimu_payload` @ `dev` (`8997dbc`)
 > **App:** `Collector_App/vimu_collector_app/collector_app` @ `develop` (`0dad6b0`)
 > **Diagram:** [`vimu-system-architecture.excalidraw`](./vimu-system-architecture.excalidraw). Open it at [excalidraw.com](https://excalidraw.com) (File → Open) or with the VS Code *Excalidraw* extension.
-> **Planned, not implemented:** Scan storage and delivery. See §9, [`scan-storage-spec.md`](./scan-storage-spec.md) and the ADRs in [`docs/adr/`](../docs/adr/).
+> **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); nothing writes to it yet.
+> **Planned, not implemented:** the rest of Scan storage and delivery. See §9, [`scan-storage-spec.md`](./scan-storage-spec.md) and the ADRs in [`docs/adr/`](../docs/adr/).
 
 This document describes the system **as it is implemented today**. It is not a target design. Use it as the starting point for planning further work. When the architecture changes, update this file and the diagram in the same PR.
 
@@ -196,6 +197,8 @@ Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `is
 | `AUTH_EMAIL`, `AUTH_PASSWORD` | Gmail SMTP sender |
 | `NEXT_PUBLIC_SERVER_URL` | Payload `serverURL`: base for email links and media URLs |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` (+ optional `ADMIN_NAME`, `ADMIN_SURNAME`) | First admin, created at startup by `src/lib/bootstrapAdmin.ts` (`onInit`) **only if no admin exists**. If the email already belongs to a user, that user is promoted. Never re-applied after that. |
+| `S3_ENDPOINT`, `S3_HOST`, `S3_PUBLIC_BASE_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Object store addresses and Payload's S3 key (§4.1). Store-neutral names. Payload doesn't read them yet. |
+| `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | Garage's own secrets, used by `garage` and `garage-init` only (§4.1). |
 
 `cors: '*'` is set on purpose (see §2.4). The JSDoc in `payload.config.ts` explains why.
 
@@ -212,9 +215,31 @@ Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `is
 |---|---|---|---|
 | **MongoDB** | All collection documents | Payload (mongoose adapter); `lib/geo.ts` also aggregates on the raw models | `src/migrations/` has 2 empty placeholder migrations |
 | **Local disk `./media`** | Every upload: site images and logos, category icons (svg), valuable images, `.glb` models | Payload upload handler (`upload: true`, `sharp`) | Git-ignored. Exists only on the host that runs the server: no CDN, no backup, and it is lost when an ephemeral container is rebuilt. |
+| **Garage** (object store, §4.1) | Buckets `vimu-public` and `vimu-private`, empty | Nothing yet (only `scripts/check-object-store.ts`) | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
 | **Firebase Storage** `collectclient.firebasestorage.app` | Older 3D models (`models/*.glb`) | Nothing at runtime | Orphaned. The app's `cors.json` allows GET from any origin. See §6. |
 
-> **Planned:** every upload moves to an S3-compatible store (Garage) in Docker, and `./media` goes away. See §9.
+> **Planned:** every upload moves to the object store, and `./media` goes away. See §9.
+
+### 4.1 Object store in docker compose
+
+Built in [#28](https://github.com/Bene97Kiel/vimu_payload/issues/28) (spec §3.1, §3.2, §3.8, §3.9). `docker compose up` gives a ready store; the same compose file is meant for dev and the server.
+
+| Service | What it is |
+|---|---|
+| `garage` | `dxflrs/garage:v2.5.0`, `garage server --single-node`. Config `docker/garage.toml` (no secrets): `replication_factor = 1`, sqlite metadata, snapshots every 6 h, `s3_region = "garage"`, website root domain `.web.garage.localhost`. Named volumes `garage-meta` and `garage-data`. **No ports published**: RPC 3901 and admin 3903 never leave the container, S3 3900 and web 3902 are reached only through Caddy. Admin work: `docker compose exec garage /garage …`. |
+| `garage-init` | One-shot `node:22.23.5-alpine` running `scripts/garage-init.mjs` against Garage's admin API v2 (no dependencies). Safe to run again (`docker compose run --rm garage-init`). Imports Payload's key from `.env` (fails if the key exists with another secret), denies it bucket creation, creates both buckets, gives the key read + write (never owner), and sets website access, CORS and lifecycle rules. |
+| `caddy` | `caddy:2.10.2-alpine`, config `docker/Caddyfile`. The only way in. Its two sites are `S3_ENDPOINT` (proxied to Garage S3, `Host` untouched because SigV4 signs it) and `S3_PUBLIC_BASE_URL` (proxied to Garage's website endpoint with `Host` rewritten to `vimu-public.web.garage.localhost`). Dev: `http://<LAN IP>:3900` and `:3902`; server: `https://s3.<domain>` and `https://files.<domain>` with automatic TLS. Publishes 80, 443, 3900, 3902. Has `S3_HOST` as a network alias, so containers resolve the S3 hostname to Caddy. |
+
+**Buckets and rules** (set by `garage-init`):
+- `vimu-public`: website access on. CORS `GET`/`HEAD` from `*`, exposing `Content-Length`, `Content-Range`, `ETag`. Unfinished multipart uploads aborted after 1 day.
+- `vimu-private`: no website. CORS `PUT` from `NEXT_PUBLIC_SERVER_URL` only, allowing `content-type` and `if-none-match`. `incoming/` expires after 2 days; unfinished multipart uploads aborted after 1 day.
+- Garage compares CORS header names case-sensitively, so the allowed headers are written in lowercase, as browsers send them.
+
+**Files address headers** (Caddy): `scans/*` `public, max-age=31536000, immutable`; `media/*` `public, max-age=3600`; no compression.
+
+**Check:** `npx tsx scripts/check-object-store.ts [file.glb]` proves the paths later tickets rely on: presigned `PUT` with signed `content-length` and `requestChecksumCalculation: 'WHEN_REQUIRED'`, the private CORS preflight, a Range `GET` on a presigned link, private objects refused anonymously, the key unable to create buckets, a copy from `vimu-private/incoming/` to `vimu-public`, a public `GET` and Range `GET` on the files address with CORS `*` and cache headers, and a container on the compose network reaching both dev addresses. With a GLB path it leaves the file at `scans/phone-check/preview.glb` for a manual phone check.
+
+**Not yet:** Payload doesn't use the store (`media` still on `./media`, #29), no worker, no backups.
 
 ---
 
@@ -287,7 +312,7 @@ These are starting points for planning, not decisions:
 3. **Remove the Firebase leftovers** from the app: the SDK, packages, `dataconnect/` and the config files. Firebase Storage isn't used (§6).
 4. **Environment config in the app.** Use `--dart-define` or flavors for `appBaseUrl`, use HTTPS outside development, and limit cleartext traffic to debug builds.
 5. **Payments.** Design the real collect/payment flow (Stripe or PayPal webhooks set `paymentStatus` on the server) before `user-valuables` holds anything of value.
-6. **Deployment.** The hosting target is decided ([#10](https://github.com/Bene97Kiel/vimu_payload/issues/10)): one Linux server running docker compose with Payload, the worker, MongoDB, Garage and Caddy, with the same compose file for dev (§9). Still to do: set `output: 'standalone'` and set up secrets.
+6. **Deployment.** The hosting target is decided ([#10](https://github.com/Bene97Kiel/vimu_payload/issues/10)): one Linux server running docker compose with Payload, the worker, MongoDB, Garage and Caddy, with the same compose file for dev (§9). Garage and Caddy are in compose (§4.1). Still to do: set `output: 'standalone'`, put Payload behind Caddy, and set up secrets.
 7. **Geo endpoints.** Add `limit` / `maxDistance` and pagination, and consider a lighter depth for list views.
 
 ---
@@ -298,16 +323,12 @@ These are starting points for planning, not decisions:
 
 **What changes compared with today:**
 
-- **Storage:** an S3-compatible store, **Garage** `v2.5.0` single-node, runs in docker compose with two buckets:
+- **Storage:** the store itself is built (§4.1). Still planned: using it.
   - `vimu-public`: Previews, Posters and ordinary images.
   - `vimu-private`: Game assets, Sources and incoming uploads.
   
   `./media` goes away. The fallback store is SeaweedFS.
-- **New services:**
-  - `garage`
-  - `garage-init` (one-shot setup)
-  - `caddy` (the only way in; hostnames `s3.<domain>` and `files.<domain>`, LAN IP plus ports in dev)
-  - `worker` (Payload Jobs on the `scans` queue, with gltfpack and Playwright)
+- **New service:** `worker` (Payload Jobs on the `scans` queue, with gltfpack and Playwright).
 - **Data model:**
   - A new `scans` collection: one per Valuable except AUDIO and MOVIE, with live Renditions and a pending upload.
   - `valuables` gets `scan` and `scanReady`. The geo routes show a Valuable only once its Scan is live.
@@ -329,6 +350,9 @@ These are starting points for planning, not decisions:
 - `docs/adr/`: architecture decision records
 
 **Backend (`vimu_payload`)**
+- `docker-compose.yml`: Payload, MongoDB, `garage`, `garage-init`, `caddy`
+- `docker/garage.toml`, `docker/Caddyfile`: store and proxy config (no secrets)
+- `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check
 - `src/payload.config.ts`: collections, adapters, CORS, email
 - `src/collections/*.ts`: data model and access rules; `src/collections/Users/emails.ts`: email templates
 - `src/access/roles.ts`: role helpers

@@ -1,0 +1,20 @@
+# Site addresses come from .env: LAN IP plus port in dev (http://192.168.0.193:3900),
+# subdomains with automatic TLS on the server (https://s3.example.com).
+{
+	admin off
+}
+
+# S3 address. Host is passed through unchanged, because SigV4 signs it.
+{$S3_ENDPOINT} {
+	reverse_proxy garage:3900
+}
+
+# Files address: Garage's website endpoint for vimu-public. No compression on purpose.
+{$S3_PUBLIC_BASE_URL} {
+	# ">" defers the header so it overrides whatever the upstream sends.
+	header /scans/* >Cache-Control "public, max-age=31536000, immutable"
+	header /media/* >Cache-Control "public, max-age=3600"
+	reverse_proxy garage:3902 {
+		header_up Host vimu-public.web.garage.localhost
+	}
+}
