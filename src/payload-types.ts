@@ -294,8 +294,12 @@ export interface UserValuable {
   id: string;
   user: string | User;
   valuable: string | Valuable;
+  /**
+   * Set by the server: acquired when collected, granted for a Provider Grant.
+   */
+  origin: 'acquired' | 'granted';
   price: number;
-  paymentMethod: 'Stripe' | 'Paypal';
+  paymentMethod?: ('Stripe' | 'Paypal') | null;
   paymentStatus: 'Pending' | 'Completed' | 'Failed';
   updatedAt: string;
   createdAt: string;
@@ -529,6 +533,7 @@ export interface CategoriesSelect<T extends boolean = true> {
 export interface UserValuablesSelect<T extends boolean = true> {
   user?: T;
   valuable?: T;
+  origin?: T;
   price?: T;
   paymentMethod?: T;
   paymentStatus?: T;

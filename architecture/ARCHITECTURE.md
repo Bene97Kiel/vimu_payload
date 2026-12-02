@@ -175,7 +175,7 @@ All collections also have `id`, `createdAt` and `updatedAt`. Relationships are s
 | `sites` | title, time, address, isAvailable, location (point) | `provider → providers`, `image? → media`, `logo? → media` | read: public · write: provider or admin |
 | `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`) | read: public · write: provider or admin |
 | `categories` | name (`"More"` is a special catch-all that `/top` always appends) | `icon → media` | read: public · write: provider or admin |
-| `user-valuables` | price, paymentMethod `Stripe\|Paypal`, paymentStatus `Pending\|Completed\|Failed` (default Pending) | `user → users` (set from `req.user` by the `beforeChange` hook), `valuable → valuables` | read: own records (admin: all) · create: any logged-in user · update/delete: admin |
+| `user-valuables` | origin `acquired\|granted` (server-set, clients always get `acquired`), price and paymentStatus `Pending\|Completed\|Failed` (server-set, admin-only to change), paymentMethod `Stripe\|Paypal` (required for paid acquisitions) | `user → users` (set from `req.user` by the `beforeChange` hook), `valuable → valuables` | read: own records (admin: all) · create: any logged-in user · update/delete: admin |
 
 Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`.
 
@@ -226,7 +226,7 @@ The numbers match the `[n]` labels in the diagram.
 2. **Login / session.** The app sends `POST /api/users/login`, gets `{token, exp, user}`, saves it in `TokenStorage` and updates `AuthController`. Every later request sends `Authorization: JWT …`. The client refreshes the token before it expires or once after a 401/403, and logs the user out if the refresh fails.
 3. **Discover.** A hook or controller gets the GPS position and calls `GET /api/geo/...?latitude&longitude`. The handler runs `$geoNear` on MongoDB, hydrates the documents (depth 2), adds `distance`, and the app turns them into models and renders them.
 4. **Media / 3D.** The app builds the URL with `MediaModel.fullUrl` and loads `GET /api/media/file/<file>` (images, or `.glb` in `ObjectPreviewPage`). Payload streams the file from `./media`. No auth is needed.
-5. **Collect.** `CollectController` sends `POST /api/user-valuables?depth=3 {valuable, price, paymentMethod}`. The `beforeChange` hook forces `user = req.user.id`, `paymentStatus` defaults to `Pending`, and the app navigates to the Vault. **No payment provider is connected.**
+5. **Collect.** `CollectController` sends `POST /api/user-valuables?depth=3 {valuable, price, paymentMethod}`. Field access drops client values for `origin`, `price` and `paymentStatus`. The `beforeValidate` hook sets `origin = acquired`, copies `price` from the Valuable and derives `paymentStatus` (`Completed` when free, else `Pending`). The `beforeChange` hook forces `user = req.user.id`. The app navigates to the Vault. **No payment provider is connected.**
 6. **Password reset.** The app sends `POST /api/users/forgot-password`. Payload sends the email, the user opens `/reset-password?token=…`, and the form posts to `/api/users/reset-password`.
 7. **Content management.** A provider or admin logs into `/admin` and manages providers, sites, valuables, categories and media. Data goes to MongoDB and files to `./media`.
 
@@ -256,7 +256,7 @@ Ordered roughly by priority. Each item was found by reading the code and has not
 > **Fixed after the snapshot:** registration could set `role: "admin"` (the `role` field had no `create` guard), and any logged-in user could upload, overwrite or delete media (no write rules on `Media`). Both are now closed and covered in `tests/int/access-control.int.spec.ts`.
 
 1. **No ownership checks for providers.** Any provider can update or delete any other provider's sites, valuables, categories and provider record. `valuables.publisher` and `provider` are set by the client, not derived from `req.user`.
-2. **`user-valuables` trusts the client.** `price` and `paymentMethod` come from the client and are not checked against `valuable.price`. `paymentStatus` has no field-level access, so a client can probably send `"Completed"`. There is no duplicate-collect guard and no payment integration.
+2. **`user-valuables` has no payment integration.** Clients cannot set `price` or `paymentStatus` (the server derives them), but a paid collect still completes as `Pending` with no payment provider. There is no duplicate-collect guard.
 3. **Transport.** The app's base URL is a hard-coded LAN IP over cleartext HTTP. The JWT travels unencrypted on the local network. There is no build-flavor or environment config.
 4. **`cors: '*'`.** Acceptable for now because the app authenticates with a header, not cookies. Revisit if cookie auth is ever used from a browser.
 
@@ -282,7 +282,7 @@ Ordered roughly by priority. Each item was found by reading the code and has not
 
 These are starting points for planning, not decisions:
 
-1. **Finish access control** (risks 1–2): ownership checks for providers, and server-side price/status for `user-valuables`, each with a test.
+1. **Finish access control** (risk 1): ownership checks for providers, with a test. (Server-side price/status for `user-valuables` is done, #27.)
 2. **Move uploads to object storage.** Decided and specified: see §9 and [`scan-storage-spec.md`](./scan-storage-spec.md).
 3. **Remove the Firebase leftovers** from the app: the SDK, packages, `dataconnect/` and the config files. Firebase Storage isn't used (§6).
 4. **Environment config in the app.** Use `--dart-define` or flavors for `appBaseUrl`, use HTTPS outside development, and limit cleartext traffic to debug builds.
@@ -311,7 +311,6 @@ These are starting points for planning, not decisions:
 - **Data model:**
   - A new `scans` collection: one per Valuable except AUDIO and MOVIE, with live Renditions and a pending upload.
   - `valuables` gets `scan` and `scanReady`. The geo routes show a Valuable only once its Scan is live.
-  - `user-valuables` gets `origin: acquired | granted`, and only the server sets `price` and `paymentStatus`.
 - **Uploads:**
   - Providers upload a Game asset (and optionally a Source) on the Valuable's page. Each file goes as one presigned `PUT` straight to the store, never through Payload.
   - A worker job validates it, generates the Preview and Poster, and switches it live in one update ([ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)).
