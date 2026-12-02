@@ -121,7 +121,7 @@ flowchart LR
 ## 3. Payload CMS backend
 
 **Location:** this repo (`vimu_payload`)
-**Stack:** Next.js 16.2 (App Router), Payload 3.85.1, TypeScript, `@payloadcms/db-mongodb`, `@payloadcms/email-nodemailer`, `@payloadcms/richtext-lexical`, `sharp`. Everything runs as one Node process on port 3000.
+**Stack:** Node 22.23.5 (pinned in `package.json` `engines`, the `Dockerfile` and `docker-compose.yml`), Next.js 16.4 (App Router), Payload 3.94.2 (every `@payloadcms/*` package on the same version), TypeScript, `@payloadcms/db-mongodb`, `@payloadcms/email-nodemailer`, `@payloadcms/richtext-lexical`, `sharp`. Everything runs as one Node process on port 3000.
 
 ### 3.1 HTTP surface
 
@@ -319,7 +319,6 @@ These are starting points for planning, not decisions:
   - The collector app loads Previews and Posters from public URLs.
   - The Godot game lists its owned Game assets (`GET /api/game/assets`) and gets 15-minute presigned links (`GET /api/game/assets/:scanId/link`) after an ownership check ([ADR 0001](../docs/adr/0001-payload-is-the-only-api-for-scans.md)).
   - Providers own their Valuables through Grants ([ADR 0003](../docs/adr/0003-providers-own-their-valuables-through-grants.md)).
-- **Prerequisite:** Payload ≥ 3.93 and Node ≥ 22.23.4.
 
 ---
 
