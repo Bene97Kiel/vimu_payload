@@ -1,6 +1,7 @@
 import type { CollectionConfig, Field } from 'payload'
 
 import { canReadPrivateScanFields } from '../access/scans'
+import { commitEndpoint, uploadUrlEndpoint } from '../lib/scanUploads'
 
 const keyField: Field = {
   name: 'key',
@@ -27,7 +28,7 @@ const messagesField = (name: string, extra: Field[] = []): Field => ({
  * upload collection (ADR 0002): files are keyed by Scan id, staged in
  * `incoming/` and switched live by the worker, so nothing here is written
  * through the generic REST API. The server writes Scans with the Local API and
- * `overrideAccess`.
+ * `overrideAccess`: the upload endpoints below (sign and commit) and the worker.
  *
  * Read access: everyone may read the live Preview and Poster; the Game asset,
  * Source and pending upload are for admins and the Valuable's Provider only.
@@ -53,6 +54,8 @@ export const Scans: CollectionConfig = {
     update: () => false,
     delete: () => false,
   },
+  // POST /api/scans/upload-url and /api/scans/commit (scan-storage-spec §3.4).
+  endpoints: [uploadUrlEndpoint, commitEndpoint],
   fields: [
     {
       name: 'valuable',

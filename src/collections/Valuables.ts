@@ -5,6 +5,7 @@ import { isProviderOrAdmin } from '../access/roles'
 import { getOwnProviderId } from '../access/providers'
 import { deleteMediaIfUnreferenced } from '../access/media'
 import { serverOnly } from '../access/scans'
+import { hasScan } from '../lib/scanUploads'
 
 const toId = (value: unknown): string | number | undefined => {
   if (!value) return undefined
@@ -160,6 +161,15 @@ export const Valuables: CollectionConfig = {
           relationTo: 'media',
         },
       ],
+    },
+    // Upload and status of the Valuable's Scan (scan-storage-spec §3.7). Not stored.
+    {
+      name: 'scanPanel',
+      type: 'ui',
+      admin: {
+        components: { Field: '/components/ScanPanel#ScanPanel' },
+        condition: (data) => hasScan(data?.subtype),
+      },
     },
     // Both set only by the server (Local API with overrideAccess), never by a request.
     {
