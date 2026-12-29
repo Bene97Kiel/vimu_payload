@@ -39,12 +39,16 @@ const { docs } = await payload.find({
 let uploaded = 0
 const missing: string[] = []
 
+type StoredFile = { filename?: string | null; mimeType?: string | null }
+
 for (const doc of docs) {
+  // `media` has no image sizes configured today, so `sizes` isn't in the generated type.
+  const sizes = (doc as { sizes?: Record<string, StoredFile | null> }).sizes ?? {}
   const files: Array<{ filename: string; mimeType?: string | null }> = [
     { filename: doc.filename ?? '', mimeType: doc.mimeType },
-    ...Object.values(doc.sizes ?? {}).map((size) => ({
-      filename: (size as { filename?: string | null })?.filename ?? '',
-      mimeType: (size as { mimeType?: string | null })?.mimeType,
+    ...Object.values(sizes).map((size) => ({
+      filename: size?.filename ?? '',
+      mimeType: size?.mimeType,
     })),
   ].filter((file) => file.filename)
 
