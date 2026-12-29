@@ -17,7 +17,7 @@ ViMu has three parts:
 
 1. **Flutter Collector App.** The mobile client for end users ("collectors"). Users find valuables (artefacts and sights) near their location, look at them (including a 3D model), and "collect" them.
 2. **Payload CMS backend.** A Next.js app with Payload 3 embedded. It provides the REST API, custom geo endpoints, the admin UI for content editors, and the web pages that email links point to.
-3. **Storage.** MongoDB holds all structured data. The local disk (`./media`) holds all uploaded files (images and `.glb` 3D models). Gmail sends the transactional emails.
+3. **Storage.** MongoDB holds all structured data. The object store (Garage, bucket `vimu-public` under `media/`) holds all uploaded files (images and `.glb` 3D models), served from the files address. Gmail sends the transactional emails.
 
 **Firebase / Cloud Storage is no longer part of any live data path.** Before the Payload refactor (app commit `7c7e43d`, Jul 2026), the app loaded `.glb` models from the Firebase Storage bucket `collectclient.firebasestorage.app`. That code was removed. All media now comes from Payload. What remains of Firebase in the app is inert: the startup init call, an unused helper, unused packages and a template scaffold (see §6).
 
@@ -53,7 +53,7 @@ flowchart LR
   end
 
   DB[(MongoDB)]
-  FS[(Local disk ./media)]
+  FS[(Garage vimu-public/media<br/>files address via Caddy)]
   SMTP[Gmail SMTP]
   OSM[OSM tile server]
   FBS[(Firebase Storage bucket<br/>orphaned)]
@@ -61,7 +61,7 @@ flowchart LR
   C --> V
   AC -- "JSON + Authorization: JWT" --> REST
   AC -- "GET ?latitude&longitude" --> GEO
-  P3D -- "GET /api/media/file/*" --> REST
+  P3D -- "GET <files address>/media/*" --> FS
   E --> ADM
   CORE --> DB
   CORE --> FS
@@ -103,9 +103,9 @@ flowchart LR
 
 ### 2.4 Media and 3D
 
-- `MediaModel.fullUrl` takes the path from the URL that Payload returns and rebuilds the URL against `appBaseUrl`. This is needed because Payload builds media URLs from its own `serverURL` (e.g. `localhost`), which a device can't reach.
-- Images load through `cached_network_image` from `GET /api/media/file/<filename>`.
-- 3D: `ObjectPreviewPage` uses `model_viewer_plus` with `src = valuable.mediaFiles[0].fullUrl`. The `.glb` file is stored in Payload media. The WebView serves its bundle from a random localhost port, so the `.glb` request is cross-origin. This is why the backend sets `cors: '*'`.
+- Media URLs are absolute URLs on the files address (`S3_PUBLIC_BASE_URL`, e.g. `http://<LAN IP>:3902/media/<filename>`), and `MediaModel.fullUrl` uses them as they are. It still rebuilds URLs whose path starts with `/api/` against `appBaseUrl`, because Payload anchors those to its own `serverURL` (e.g. `localhost`), which a device can't reach.
+- Images load through `cached_network_image` straight from the files address; Payload isn't involved.
+- 3D: `ObjectPreviewPage` uses `model_viewer_plus` with `src = valuable.mediaFiles[0].fullUrl`. The `.glb` file is stored in Payload media, so it also comes from the files address. The WebView serves its bundle from a random localhost port, so the `.glb` request is cross-origin. This is why the backend sets `cors: '*'`.
 
 ### 2.5 Maps and location
 
@@ -151,7 +151,7 @@ flowchart LR
 | `UserValuablesRepository.collect` | `POST /api/user-valuables?depth=3` | Payload REST + `beforeChange` hook | JWT |
 | `UserValuablesRepository.listMine` | `GET /api/user-valuables?depth=3` | Payload REST (access returns only the user's own records) | JWT |
 | `ProvidersRepository.byId` (not called) | `GET /api/providers/:id?depth=1` | Payload REST | public |
-| Images / 3D | `GET /api/media/file/:filename` | Payload upload static handler | public |
+| Images / 3D | `GET <S3_PUBLIC_BASE_URL>/media/:filename` | Garage's website endpoint behind Caddy (not Payload) | public |
 
 All geo routes except `categories` require `?latitude=&longitude=` and return `400` without them. `random` takes an optional `limit` (default 5 for sites, 15 for valuables). `closest` and the `by-*` list routes are not paginated and return every match sorted by distance.
 
@@ -171,7 +171,7 @@ All collections also have `id`, `createdAt` and `updatedAt`. Relationships are s
 | Collection | Key fields | Relations | Access |
 |---|---|---|---|
 | `users` (auth) | email, password, `_verified`, name, surname, nickname?, lastname?, **role** `client\|provider\|admin` (default `client`, `saveToJWT`) | — | create: public · read/update: self, or admin for all · delete: admin · `role` field create/update: admin only (others get the default `client`) |
-| `media` (upload) | alt, filename, mimeType, filesize, url, width/height | — | read: public · write: provider or admin |
+| `media` (upload, stored in `vimu-public/media/` by `@payloadcms/storage-s3`) | alt, filename, mimeType, filesize, **url** (on the files address), width/height, prefix (`media`) | `user? → users` | read: public · write: provider or admin |
 | `providers` | name | `user → users` | read: public · write: provider or admin |
 | `sites` | title, time, address, isAvailable, location (point) | `provider → providers`, `image? → media`, `logo? → media` | read: public · write: provider or admin |
 | `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
@@ -198,16 +198,17 @@ Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will.
 | `DATABASE_URL` | MongoDB connection string (local, or the `mongo` service in `docker-compose.yml`) |
 | `PAYLOAD_SECRET` | JWT signing and encryption secret |
 | `AUTH_EMAIL`, `AUTH_PASSWORD` | Gmail SMTP sender |
-| `NEXT_PUBLIC_SERVER_URL` | Payload `serverURL`: base for email links and media URLs |
+| `NEXT_PUBLIC_SERVER_URL` | Payload `serverURL`: base for email links |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` (+ optional `ADMIN_NAME`, `ADMIN_SURNAME`) | First admin, created at startup by `src/lib/bootstrapAdmin.ts` (`onInit`) **only if no admin exists**. If the email already belongs to a user, that user is promoted. Never re-applied after that. |
-| `S3_ENDPOINT`, `S3_HOST`, `S3_PUBLIC_BASE_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Object store addresses and Payload's S3 key (§4.1). Store-neutral names. Payload doesn't read them yet. |
+| `S3_ENDPOINT`, `S3_HOST`, `S3_PUBLIC_BASE_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Object store addresses and Payload's S3 key (§4.1). Store-neutral names. Payload uses them for `media` (`src/lib/storage.ts`) and logs an error at startup if one is missing. |
 | `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | Garage's own secrets, used by `garage` and `garage-init` only (§4.1). |
 
 `cors: '*'` is set on purpose (see §2.4). The JSDoc in `payload.config.ts` explains why.
 
 ### 3.7 Tests
 
-- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`) and a basic API check.
+- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`), media in the object store (`media-storage.int.spec.ts`) and a basic API check.
+- Every test that uploads media needs the store running: `docker compose up -d garage garage-init caddy`, with the `.env` addresses pointing at this machine's current LAN IP.
 - `tests/e2e/`: Playwright tests for the admin and frontend.
 
 ---
@@ -217,11 +218,12 @@ Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will.
 | Store | What lives there | Accessed by | Notes |
 |---|---|---|---|
 | **MongoDB** | All collection documents | Payload (mongoose adapter); `lib/geo.ts` also aggregates on the raw models | `src/migrations/` has 2 empty placeholder migrations |
-| **Local disk `./media`** | Every upload: site images and logos, category icons (svg), valuable images, `.glb` models | Payload upload handler (`upload: true`, `sharp`) | Git-ignored. Exists only on the host that runs the server: no CDN, no backup, and it is lost when an ephemeral container is rebuilt. |
-| **Garage** (object store, §4.1) | Buckets `vimu-public` and `vimu-private`, empty | Nothing yet (only `scripts/check-object-store.ts`) | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
+| **Garage** (object store, §4.1) | `vimu-public/media/`: every upload (site images and logos, category icons, valuable images, `.glb` models). `vimu-private`: empty | Payload through `@payloadcms/storage-s3` (`src/lib/storage.ts`); clients read `media/*` from the files address | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
 | **Firebase Storage** `collectclient.firebasestorage.app` | Older 3D models (`models/*.glb`) | Nothing at runtime | Orphaned. The app's `cors.json` allows GET from any origin. See §6. |
 
-> **Planned:** every upload moves to the object store, and `./media` goes away. See §9.
+The local `./media` folder is no longer used (#29). `scripts/upload-local-media.ts` copied the old test images into the store once; the folder can be deleted.
+
+> **Planned:** Scan files in the store. See §9.
 
 ### 4.1 Object store in docker compose
 
@@ -242,7 +244,9 @@ Built in [#28](https://github.com/Bene97Kiel/vimu_payload/issues/28) (spec §3.1
 
 **Check:** `npx tsx scripts/check-object-store.ts [file.glb]` proves the paths later tickets rely on: presigned `PUT` with signed `content-length` and `requestChecksumCalculation: 'WHEN_REQUIRED'`, the private CORS preflight, a Range `GET` on a presigned link, private objects refused anonymously, the key unable to create buckets, a copy from `vimu-private/incoming/` to `vimu-public`, a public `GET` and Range `GET` on the files address with CORS `*` and cache headers, and a container on the compose network reaching both dev addresses. With a GLB path it leaves the file at `scans/phone-check/preview.glb` for a manual phone check.
 
-**Not yet:** Payload doesn't use the store (`media` still on `./media`, #29), no worker, no backups.
+**Media** (#29): `media` uploads go through Payload (sharp, no `clientUploads`, spec §3.3) into `vimu-public/media/<filename>`. `disablePayloadAccessControl: true`, so each doc's `url` is `S3_PUBLIC_BASE_URL/media/<encoded filename>` and Payload never serves the file. Deleting a media doc deletes its object.
+
+**Not yet:** no Scan files, no worker, no backups.
 
 ---
 
@@ -253,10 +257,10 @@ The numbers match the `[n]` labels in the diagram.
 1. **Register.** The app sends `POST /api/users {name, surname, nickname?, email, password}`. Payload creates the user with `role=client` and sends a verify email through Gmail. The user opens `/verify-email?token=…` in a browser, the account is verified, and the user can log in in the app.
 2. **Login / session.** The app sends `POST /api/users/login`, gets `{token, exp, user}`, saves it in `TokenStorage` and updates `AuthController`. Every later request sends `Authorization: JWT …`. The client refreshes the token before it expires or once after a 401/403, and logs the user out if the refresh fails.
 3. **Discover.** A hook or controller gets the GPS position and calls `GET /api/geo/...?latitude&longitude`. The handler runs `$geoNear` on MongoDB, hydrates the documents (depth 2), adds `distance`, and the app turns them into models and renders them.
-4. **Media / 3D.** The app builds the URL with `MediaModel.fullUrl` and loads `GET /api/media/file/<file>` (images, or `.glb` in `ObjectPreviewPage`). Payload streams the file from `./media`. No auth is needed.
+4. **Media / 3D.** The app takes the absolute `url` of a media doc (`MediaModel.fullUrl`) and loads it from the files address (images, or `.glb` in `ObjectPreviewPage`). Caddy serves it from Garage's website endpoint; Payload isn't involved. No auth is needed.
 5. **Collect.** `CollectController` sends `POST /api/user-valuables?depth=3 {valuable, price, paymentMethod}`. Field access drops client values for `origin`, `price` and `paymentStatus`. The `beforeValidate` hook sets `origin = acquired`, copies `price` from the Valuable and derives `paymentStatus` (`Completed` when free, else `Pending`). The `beforeChange` hook forces `user = req.user.id`. The app navigates to the Vault. **No payment provider is connected.**
 6. **Password reset.** The app sends `POST /api/users/forgot-password`. Payload sends the email, the user opens `/reset-password?token=…`, and the form posts to `/api/users/reset-password`.
-7. **Content management.** A provider or admin logs into `/admin` and manages providers, sites, valuables, categories and media. Data goes to MongoDB and files to `./media`.
+7. **Content management.** A provider or admin logs into `/admin` and manages providers, sites, valuables, categories and media. Data goes to MongoDB and files to `vimu-public/media/`.
 
 ---
 
@@ -330,7 +334,7 @@ These are starting points for planning, not decisions:
   - `vimu-public`: Previews, Posters and ordinary images.
   - `vimu-private`: Game assets, Sources and incoming uploads.
   
-  `./media` goes away. The fallback store is SeaweedFS.
+  Ordinary images are already there (§4.1, #29). The fallback store is SeaweedFS.
 - **New service:** `worker` (Payload Jobs on the `scans` queue, with gltfpack and Playwright).
 - **Data model:** the `scans` collection and `valuables.scan` / `scanReady` are built (§3.4, #30). Still planned: the geo routes showing a Valuable only once its Scan is live (#35).
 - **Uploads:**
@@ -353,7 +357,8 @@ These are starting points for planning, not decisions:
 **Backend (`vimu_payload`)**
 - `docker-compose.yml`: Payload, MongoDB, `garage`, `garage-init`, `caddy`
 - `docker/garage.toml`, `docker/Caddyfile`: store and proxy config (no secrets)
-- `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check
+- `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check; `scripts/upload-local-media.ts`: one-off copy of old local media into the store
+- `src/lib/storage.ts`: `media` storage in the object store and public file URLs
 - `src/payload.config.ts`: collections, adapters, CORS, email
 - `src/collections/*.ts`: data model and access rules; `src/collections/Users/emails.ts`: email templates
 - `src/access/roles.ts`: role helpers; `src/access/scans.ts`: Scan field access and server-only fields
@@ -369,6 +374,6 @@ These are starting points for planning, not decisions:
 - `lib/services/api_client.dart`, `lib/services/token_storage.dart`: networking and session
 - `lib/repositories/*.dart`: endpoint mapping
 - `lib/hooks/*.dart`, `lib/controllers/*.dart`: state and data loading
-- `lib/models/media_model.dart`: media URL rewriting
+- `lib/models/media_model.dart`: media URLs (absolute files-address URLs kept, `/api/` URLs rebuilt on `appBaseUrl`)
 - `lib/views/valuable/object_preview_page.dart`: 3D viewer
 - `lib/services/glb_downloader.dart`, `dataconnect/`, `cors.json`, `storage.rules`: Firebase leftovers

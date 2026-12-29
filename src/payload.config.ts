@@ -15,6 +15,7 @@ import { Categories } from './collections/Categories'
 import { UserValuables } from './collections/UserValuables'
 import { Scans } from './collections/Scans'
 import { ensureInitialAdmin } from './lib/bootstrapAdmin'
+import { mediaStorage, warnIfStoreUnconfigured } from './lib/storage'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
@@ -61,9 +62,11 @@ export default buildConfig({
     },
   }),
   sharp,
-  plugins: [],
-  // Creates the first admin from ADMIN_EMAIL / ADMIN_PASSWORD if none exists.
+  // Media uploads live in the object store (vimu-public/media/), not on local disk.
+  plugins: [mediaStorage()],
   onInit: async (payload) => {
+    warnIfStoreUnconfigured(payload)
+    // Creates the first admin from ADMIN_EMAIL / ADMIN_PASSWORD if none exists.
     await ensureInitialAdmin(payload)
   },
 })
