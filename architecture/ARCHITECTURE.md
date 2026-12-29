@@ -174,11 +174,14 @@ All collections also have `id`, `createdAt` and `updatedAt`. Relationships are s
 | `media` (upload) | alt, filename, mimeType, filesize, url, width/height | — | read: public · write: provider or admin |
 | `providers` | name | `user → users` | read: public · write: provider or admin |
 | `sites` | title, time, address, isAvailable, location (point) | `provider → providers`, `image? → media`, `logo? → media` | read: public · write: provider or admin |
-| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`) | read: public · write: provider or admin |
+| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
+| `scans` (plain collection, not an upload collection, [ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)) | One group per Rendition: `gameAsset` {key, size, sha256, triangles, textures[]{width, height}, warnings[]}, `source` {key, size, filename}, `preview` {key, size, triangles, replacedByAdmin}, `poster` {key}; plus `pending` {uploadId, rendition `game-asset\|source\|preview`, state `queued\|processing\|failed` (indexed), step, startedAt, warnings[], problems[]{message, hint}} | `valuable → valuables` (required, **unique**: one Scan per Valuable) | read: public, but a logged-in provider sees only the Scans of their own Valuables (`valuable.provider.user`) · `gameAsset`, `source`, `pending` fields: admins and the Valuable's Provider only (`canReadPrivateScanFields`, also when populated through a Valuable) · create/update/delete: nobody through the API; the server writes with the Local API and `overrideAccess` · hidden from the `/admin` nav for clients |
 | `categories` | name (`"More"` is a special catch-all that `/top` always appends) | `icon → media` | read: public · write: provider or admin |
 | `user-valuables` | origin `acquired\|granted` (server-set, clients always get `acquired`), price and paymentStatus `Pending\|Completed\|Failed` (server-set, admin-only to change), paymentMethod `Stripe\|Paypal` (required for paid acquisitions) | `user → users` (set from `req.user` by the `beforeChange` hook), `valuable → valuables` | read: own records (admin: all) · create: any logged-in user · update/delete: admin |
 
-Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`.
+Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`. Scan helpers are in `src/access/scans.ts`: `canReadPrivateScanFields`, `providerUserOfValuable` (cached per request on `req.context`) and `serverOnly`.
+
+Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will. `scanReady` doesn't filter the geo routes yet (#35).
 
 ### 3.5 Auth and email
 
@@ -204,7 +207,7 @@ Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `is
 
 ### 3.7 Tests
 
-- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership and a basic API check.
+- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`) and a basic API check.
 - `tests/e2e/`: Playwright tests for the admin and frontend.
 
 ---
@@ -329,9 +332,7 @@ These are starting points for planning, not decisions:
   
   `./media` goes away. The fallback store is SeaweedFS.
 - **New service:** `worker` (Payload Jobs on the `scans` queue, with gltfpack and Playwright).
-- **Data model:**
-  - A new `scans` collection: one per Valuable except AUDIO and MOVIE, with live Renditions and a pending upload.
-  - `valuables` gets `scan` and `scanReady`. The geo routes show a Valuable only once its Scan is live.
+- **Data model:** the `scans` collection and `valuables.scan` / `scanReady` are built (§3.4, #30). Still planned: the geo routes showing a Valuable only once its Scan is live (#35).
 - **Uploads:**
   - Providers upload a Game asset (and optionally a Source) on the Valuable's page. Each file goes as one presigned `PUT` straight to the store, never through Payload.
   - A worker job validates it, generates the Preview and Poster, and switches it live in one update ([ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)).
@@ -355,7 +356,7 @@ These are starting points for planning, not decisions:
 - `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check
 - `src/payload.config.ts`: collections, adapters, CORS, email
 - `src/collections/*.ts`: data model and access rules; `src/collections/Users/emails.ts`: email templates
-- `src/access/roles.ts`: role helpers
+- `src/access/roles.ts`: role helpers; `src/access/scans.ts`: Scan field access and server-only fields
 - `src/lib/geo.ts`: `$geoNear` helpers
 - `src/app/(payload)/api/geo/**/route.ts`: custom geo endpoints
 - `src/app/(frontend)/{verify-email,reset-password}/page.tsx`: email link pages

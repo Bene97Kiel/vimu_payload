@@ -4,6 +4,7 @@ import { APIError } from 'payload'
 import { isProviderOrAdmin } from '../access/roles'
 import { getOwnProviderId } from '../access/providers'
 import { deleteMediaIfUnreferenced } from '../access/media'
+import { serverOnly } from '../access/scans'
 
 const toId = (value: unknown): string | number | undefined => {
   if (!value) return undefined
@@ -159,6 +160,30 @@ export const Valuables: CollectionConfig = {
           relationTo: 'media',
         },
       ],
+    },
+    // Both set only by the server (Local API with overrideAccess), never by a request.
+    {
+      name: 'scan',
+      type: 'relationship',
+      relationTo: 'scans',
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        description: 'Set by the server when the first upload creates the Scan.',
+      },
+      access: { create: serverOnly, update: serverOnly },
+    },
+    {
+      name: 'scanReady',
+      type: 'checkbox',
+      defaultValue: false,
+      index: true,
+      admin: {
+        position: 'sidebar',
+        readOnly: true,
+        description: 'Set by the server once the Scan has a live Preview and Poster.',
+      },
+      access: { create: serverOnly, update: serverOnly },
     },
   ],
   hooks: {

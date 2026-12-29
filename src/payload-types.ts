@@ -72,6 +72,7 @@ export interface Config {
     providers: Provider;
     sites: Site;
     valuables: Valuable;
+    scans: Scan;
     categories: Category;
     'user-valuables': UserValuable;
     'payload-kv': PayloadKv;
@@ -86,6 +87,7 @@ export interface Config {
     providers: ProvidersSelect<false> | ProvidersSelect<true>;
     sites: SitesSelect<false> | SitesSelect<true>;
     valuables: ValuablesSelect<false> | ValuablesSelect<true>;
+    scans: ScansSelect<false> | ScansSelect<true>;
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     'user-valuables': UserValuablesSelect<false> | UserValuablesSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
@@ -272,6 +274,14 @@ export interface Valuable {
         id?: string | null;
       }[]
     | null;
+  /**
+   * Set by the server when the first upload creates the Scan.
+   */
+  scan?: (string | null) | Scan;
+  /**
+   * Set by the server once the Scan has a live Preview and Poster.
+   */
+  scanReady?: boolean | null;
   updatedAt: string;
   createdAt: string;
 }
@@ -283,6 +293,98 @@ export interface Category {
   id: string;
   name: string;
   icon: string | Media;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * One Scan per Valuable. Written only by the server: the upload endpoints and the processing worker.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "scans".
+ */
+export interface Scan {
+  id: string;
+  valuable: string | Valuable;
+  gameAsset?: {
+    /**
+     * Object key in the store.
+     */
+    key?: string | null;
+    /**
+     * Bytes.
+     */
+    size?: number | null;
+    sha256?: string | null;
+    triangles?: number | null;
+    /**
+     * Size of each texture, in pixels.
+     */
+    textures?:
+      | {
+          width: number;
+          height: number;
+          id?: string | null;
+        }[]
+      | null;
+    warnings?:
+      | {
+          message: string;
+          id?: string | null;
+        }[]
+      | null;
+  };
+  source?: {
+    /**
+     * Object key in the store.
+     */
+    key?: string | null;
+    /**
+     * Bytes.
+     */
+    size?: number | null;
+    /**
+     * Original filename.
+     */
+    filename?: string | null;
+  };
+  preview?: {
+    /**
+     * Object key in the store.
+     */
+    key?: string | null;
+    /**
+     * Bytes.
+     */
+    size?: number | null;
+    triangles?: number | null;
+    replacedByAdmin?: boolean | null;
+  };
+  poster?: {
+    /**
+     * Object key in the store.
+     */
+    key?: string | null;
+  };
+  pending?: {
+    uploadId?: string | null;
+    rendition?: ('game-asset' | 'source' | 'preview') | null;
+    state?: ('queued' | 'processing' | 'failed') | null;
+    step?: string | null;
+    startedAt?: string | null;
+    warnings?:
+      | {
+          message: string;
+          id?: string | null;
+        }[]
+      | null;
+    problems?:
+      | {
+          message: string;
+          hint?: string | null;
+          id?: string | null;
+        }[]
+      | null;
+  };
   updatedAt: string;
   createdAt: string;
 }
@@ -347,6 +449,10 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'valuables';
         value: string | Valuable;
+      } | null)
+    | ({
+        relationTo: 'scans';
+        value: string | Scan;
       } | null)
     | ({
         relationTo: 'categories';
@@ -512,6 +618,80 @@ export interface ValuablesSelect<T extends boolean = true> {
     | {
         image?: T;
         id?: T;
+      };
+  scan?: T;
+  scanReady?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "scans_select".
+ */
+export interface ScansSelect<T extends boolean = true> {
+  valuable?: T;
+  gameAsset?:
+    | T
+    | {
+        key?: T;
+        size?: T;
+        sha256?: T;
+        triangles?: T;
+        textures?:
+          | T
+          | {
+              width?: T;
+              height?: T;
+              id?: T;
+            };
+        warnings?:
+          | T
+          | {
+              message?: T;
+              id?: T;
+            };
+      };
+  source?:
+    | T
+    | {
+        key?: T;
+        size?: T;
+        filename?: T;
+      };
+  preview?:
+    | T
+    | {
+        key?: T;
+        size?: T;
+        triangles?: T;
+        replacedByAdmin?: T;
+      };
+  poster?:
+    | T
+    | {
+        key?: T;
+      };
+  pending?:
+    | T
+    | {
+        uploadId?: T;
+        rendition?: T;
+        state?: T;
+        step?: T;
+        startedAt?: T;
+        warnings?:
+          | T
+          | {
+              message?: T;
+              id?: T;
+            };
+        problems?:
+          | T
+          | {
+              message?: T;
+              hint?: T;
+              id?: T;
+            };
       };
   updatedAt?: T;
   createdAt?: T;

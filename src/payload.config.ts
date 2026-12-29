@@ -13,6 +13,7 @@ import { Sites } from './collections/Sites'
 import { Valuables } from './collections/Valuables'
 import { Categories } from './collections/Categories'
 import { UserValuables } from './collections/UserValuables'
+import { Scans } from './collections/Scans'
 import { ensureInitialAdmin } from './lib/bootstrapAdmin'
 
 const filename = fileURLToPath(import.meta.url)
@@ -25,7 +26,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Media, Provider, Sites, Valuables, Categories, UserValuables],
+  collections: [Users, Media, Provider, Sites, Valuables, Scans, Categories, UserValuables],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   serverURL: process.env.NEXT_PUBLIC_SERVER_URL || 'http://localhost:3000',

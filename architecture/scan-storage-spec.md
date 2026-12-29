@@ -1,6 +1,6 @@
 # Scan storage and delivery: spec
 
-> **Status: planned, mostly not implemented.** Build step 2's store (Garage, `garage-init`, Caddy) landed in #28, see `ARCHITECTURE.md` §4.1. This is the target design from the map [#9](https://github.com/Bene97Kiel/vimu_payload/issues/9), settled in tickets #10–#21 (2026-11-15). [`ARCHITECTURE.md`](./ARCHITECTURE.md) describes what is built today; update it as each part of this spec lands. Turn this spec into implementation tickets with `/mattpocock-skills:to-tickets`.
+> **Status: planned, mostly not implemented.** Build step 2's store (Garage, `garage-init`, Caddy) landed in #28, see `ARCHITECTURE.md` §4.1. Step 5's `scans` collection and `valuables.scan` / `scanReady` landed in #30 (the geo filter is #35), see `ARCHITECTURE.md` §3.4. This is the target design from the map [#9](https://github.com/Bene97Kiel/vimu_payload/issues/9), settled in tickets #10–#21 (2026-11-15). [`ARCHITECTURE.md`](./ARCHITECTURE.md) describes what is built today; update it as each part of this spec lands. Turn this spec into implementation tickets with `/mattpocock-skills:to-tickets`.
 >
 > Vocabulary: [`GLOSSARY.md`](../GLOSSARY.md) (Scan, Rendition, Source, Game asset, Preview, Poster, UserValuable, Grant, Owner). Hard-to-reverse choices: [`docs/adr/`](../docs/adr/).
 
@@ -106,7 +106,7 @@ The same compose file runs in dev and on the server.
 **`scans`** (new; a plain collection, not an upload collection, see [ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)):
 - `valuable`: relationship, one-to-one, unique.
 - Live Renditions, one group each: `gameAsset` (key, size, `sha256`, triangles, texture sizes, warnings), `source` (key, size, original filename), `preview` (key, size, triangles, `replacedByAdmin`), `poster` (key).
-- `pending`: `{ uploadId, rendition, state: queued | processing | failed, step, startedAt, warnings[], errors[] }`.
+- `pending`: `{ uploadId, rendition, state: queued | processing | failed, step, startedAt, warnings[], problems[] }`. Each problem has a message and a hint. (Not called `errors`: that path is reserved in mongoose documents.)
 - Created by the server on the first upload request.
 
 **`valuables`** (changed):
