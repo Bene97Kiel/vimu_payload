@@ -13,6 +13,14 @@ const STATE_LABELS: Record<NonNullable<Pending['state']>, string> = {
   failed: 'Failed',
 }
 
+/** The Game asset job's steps (`src/jobs/processGameAsset.ts`). */
+const STEP_LABELS: Record<string, string> = {
+  download: 'downloading the file',
+  validate: 'checking the file',
+  copy: 'copying the file',
+  switch: 'going live',
+}
+
 /** While an upload is queued or processing, the panel reloads the Scan this often. */
 const REFRESH_MS = 5000
 
@@ -173,7 +181,7 @@ export const ScanPanel: React.FC = () => {
               <>
                 <p style={{ margin: 0 }} data-testid="scan-pending-state">
                   {STATE_LABELS[pending.state]}
-                  {pending.step ? `: ${pending.step}` : ''}
+                  {pending.step ? `: ${STEP_LABELS[pending.step] ?? pending.step}` : ''}
                 </p>
                 {pending.warnings?.map((warning) => (
                   <p key={warning.id ?? warning.message} style={{ margin: 0 }}>

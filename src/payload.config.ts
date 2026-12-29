@@ -14,6 +14,7 @@ import { Valuables } from './collections/Valuables'
 import { Categories } from './collections/Categories'
 import { UserValuables } from './collections/UserValuables'
 import { Scans } from './collections/Scans'
+import { processGameAssetTask } from './jobs/processGameAsset'
 import { ensureInitialAdmin } from './lib/bootstrapAdmin'
 import { mediaStorage, warnIfStoreUnconfigured } from './lib/storage'
 
@@ -62,6 +63,13 @@ export default buildConfig({
     },
   }),
   sharp,
+  // Scan processing (scan-storage-spec §3.5). Only the worker container runs the
+  // `scans` queue (`npm run worker`); Payload itself just queues jobs. The
+  // concurrency key keeps it to one job at a time per Scan.
+  jobs: {
+    enableConcurrencyControl: true,
+    tasks: [processGameAssetTask],
+  },
   // Media uploads live in the object store (vimu-public/media/), not on local disk.
   plugins: [mediaStorage()],
   onInit: async (payload) => {

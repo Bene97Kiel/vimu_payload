@@ -1,0 +1,15 @@
+# Keeps host-only files out of image builds (docker/worker.Dockerfile, Dockerfile).
+# node_modules is installed inside the image; secrets come from env_file at runtime.
+.git
+.claude
+.next
+node_modules
+media
+prototypes
+playwright-report
+test-results
+tests
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
