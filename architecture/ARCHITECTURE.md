@@ -3,11 +3,11 @@
 > **Snapshot:** 2026-11-15
 > **Backend:** `vimu_payload` @ `dev` (`8997dbc`)
 > **App:** `Collector_App/vimu_collector_app/collector_app` @ `develop` (`0dad6b0`)
-> **Diagram:** [`vimu-system-architecture.excalidraw`](./vimu-system-architecture.excalidraw). Open it at [excalidraw.com](https://excalidraw.com) (File → Open) or with the VS Code *Excalidraw* extension.
+> **Diagrams:** [`vimu-system-overview.excalidraw`](./vimu-system-overview.excalidraw) shows the big picture: the collector app, the Payload backend, the worker and the data stores, and who talks to whom. [`vimu-system-architecture.excalidraw`](./vimu-system-architecture.excalidraw) shows the components, endpoints and flows. Open them at [excalidraw.com](https://excalidraw.com) (File → Open) or with the VS Code *Excalidraw* extension.
 > **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); ordinary images live in it (#29); the `scans` collection exists (§3.4, #30); Providers upload a Game asset into `vimu-private/incoming/` from the Scan panel (§3.5, #31); the `worker` container checks it is a GLB and makes it live, with a Grant for the Provider (§3.6, #32). No Preview or Poster yet.
 > **Planned, not implemented:** the rest of Scan storage and delivery. See §9, [`scan-storage-spec.md`](./scan-storage-spec.md) and the ADRs in [`docs/adr/`](../docs/adr/).
 
-This document describes the system **as it is implemented today**. It is not a target design. Use it as the starting point for planning further work. When the architecture changes, update this file and the diagram in the same PR.
+This document describes the system **as it is implemented today**. It is not a target design. Use it as the starting point for planning further work. When the architecture changes, update this file and the diagrams in the same PR.
 
 ---
 
