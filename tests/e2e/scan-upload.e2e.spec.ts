@@ -1,43 +1,41 @@
 import { test, expect, type Page } from '@playwright/test'
-import { DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
+import { createHash } from 'node:crypto'
 import { getPayload, type Payload } from 'payload'
 
 import config from '../../src/payload.config.js'
 import { PRIVATE_BUCKET, storeClient } from '../../src/lib/storage.js'
+import { testGlb } from '../helpers/glb'
 import { login } from '../helpers/login'
 
 // Needs the store (`docker compose up -d garage garage-init caddy`) and the admin
 // served at NEXT_PUBLIC_SERVER_URL (http://localhost:3000), the origin the
-// private bucket's CORS rule allows.
+// private bucket's CORS rule allows. The worker's job is run from this test, so
+// the worker container need not run (if it does, either may process the upload).
 
 const SERVER = 'http://localhost:3000'
 const provider = { email: 'scan-upload-e2e@test.local', password: 'test1234' }
 const TITLE = 'Scan upload e2e valuable'
-
-/** A valid GLB with an empty scene and one binary buffer of `binBytes` (a multiple of 4). */
-const testGlb = (binBytes: number): Buffer => {
-  const chunk = (type: string, data: Buffer) => {
-    const head = Buffer.alloc(8)
-    head.writeUInt32LE(data.length, 0)
-    head.write(type, 4)
-    return Buffer.concat([head, data])
-  }
-  const json = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, buffers: [{ byteLength: binBytes }] }))
-  const jsonChunk = chunk('JSON', Buffer.concat([json, Buffer.alloc((4 - (json.length % 4)) % 4, 0x20)]))
-  const binChunk = chunk('BIN\0', Buffer.alloc(binBytes, 0x5a))
-  const header = Buffer.alloc(12)
-  header.write('glTF', 0)
-  header.writeUInt32LE(2, 4)
-  header.writeUInt32LE(12 + jsonChunk.length + binChunk.length, 8)
-  return Buffer.concat([header, jsonChunk, binChunk])
-}
 
 let payload: Payload
 let page: Page
 let valuableId: string
 let audioValuableId: string
 const created: { categoryId?: string; mediaId?: string } = {}
-let incomingKey: string | undefined
+const glb = testGlb(256 * 1024)
+let uploadId: string | undefined
+
+const deleteKey = (key: string) => storeClient().send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }))
+
+const exists = async (key: string) => {
+  try {
+    await storeClient().send(new HeadObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }))
+    return true
+  } catch (error) {
+    if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return false
+    throw error
+  }
+}
 
 async function cleanup() {
   const valuables = await payload.find({
@@ -48,6 +46,15 @@ async function cleanup() {
   })
   const ids = valuables.docs.map((doc) => doc.id)
   if (ids.length > 0) {
+    const scans = await payload.find({ collection: 'scans', where: { valuable: { in: ids } }, depth: 0 })
+    for (const scan of scans.docs) {
+      const listed = await storeClient().send(
+        new ListObjectsV2Command({ Bucket: PRIVATE_BUCKET, Prefix: `scans/${scan.id}/` }),
+      )
+      await Promise.all((listed.Contents ?? []).map((object) => deleteKey(object.Key!)))
+      await payload.delete({ collection: 'payload-jobs', where: { concurrencyKey: { equals: `scan:${scan.id}` } } })
+    }
+    await payload.delete({ collection: 'user-valuables', where: { valuable: { in: ids } } })
     await payload.delete({ collection: 'scans', where: { valuable: { in: ids } } })
     await payload.delete({ collection: 'valuables', where: { id: { in: ids } } })
   }
@@ -60,6 +67,9 @@ async function cleanup() {
 }
 
 test.describe('Scan panel', () => {
+  // The tests build on each other: upload, then processing.
+  test.describe.configure({ mode: 'serial' })
+
   test.beforeAll(async ({ browser }) => {
     payload = await getPayload({ config })
     await cleanup()
@@ -108,24 +118,22 @@ test.describe('Scan panel', () => {
   })
 
   test.afterAll(async () => {
-    if (incomingKey) {
-      await storeClient().send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: incomingKey }))
-    }
+    if (uploadId) await deleteKey(`incoming/${uploadId}`).catch(() => {})
     await cleanup()
     if (created.categoryId) await payload.delete({ collection: 'categories', id: created.categoryId })
     if (created.mediaId) await payload.delete({ collection: 'media', id: created.mediaId })
   })
 
   test('the Provider uploads a Game asset straight to the store and sees it queued', async () => {
-    const glb = testGlb(256 * 1024)
     const payloadRequests: { url: string; method: string; bytes: number }[] = []
-    const storePuts: string[] = []
+    const storePuts: { url: string; status: number }[] = []
     page.on('request', (request) => {
       if (request.url().startsWith(SERVER)) {
         payloadRequests.push({ url: request.url(), method: request.method(), bytes: request.postDataBuffer()?.length ?? 0 })
-      } else if (request.method() === 'PUT') {
-        storePuts.push(request.url())
       }
+    })
+    page.on('response', (response) => {
+      if (response.request().method() === 'PUT') storePuts.push({ url: response.url(), status: response.status() })
     })
 
     await page.goto(`${SERVER}/admin/collections/valuables/${valuableId}`)
@@ -139,25 +147,45 @@ test.describe('Scan panel', () => {
       mimeType: 'model/gltf-binary',
       buffer: glb,
     })
+    const committed = page.waitForResponse((response) => response.url().endsWith('/api/scans/commit'))
     await panel.getByRole('button', { name: 'Upload', exact: true }).click()
+    const commit = await (await committed).json()
 
+    expect(commit.pending).toMatchObject({ rendition: 'game-asset', state: 'queued' })
+    uploadId = commit.pending.uploadId
     await expect(panel.getByTestId('scan-pending-state')).toHaveText('Queued')
 
+    // The first link request created the Scan and linked it.
     const valuable = await payload.findByID({ collection: 'valuables', id: valuableId, depth: 0 })
-    expect(valuable.scan).toBeTruthy()
-    const scan = await payload.findByID({ collection: 'scans', id: valuable.scan as string, depth: 0 })
-    expect(scan.pending).toMatchObject({ rendition: 'game-asset', state: 'queued' })
+    expect(valuable.scan).toBe(commit.scanId)
 
-    // The file is in vimu-private/incoming/<uploadId>, and only the store received it.
-    incomingKey = `incoming/${scan.pending!.uploadId}`
-    const head = await storeClient().send(new HeadObjectCommand({ Bucket: PRIVATE_BUCKET, Key: incomingKey }))
-    expect(head.ContentLength).toBe(glb.length)
+    // The file went to vimu-private/incoming/<uploadId>, and only the store received it.
     const endpoint = (process.env.S3_ENDPOINT ?? '').replace(/\/+$/, '')
-    expect(storePuts.map((url) => url.split('?')[0])).toEqual([`${endpoint}/${PRIVATE_BUCKET}/${incomingKey}`])
+    expect(storePuts.map((put) => ({ url: put.url.split('?')[0], status: put.status }))).toEqual([
+      { url: `${endpoint}/${PRIVATE_BUCKET}/incoming/${uploadId}`, status: 200 },
+    ])
     expect(payloadRequests.filter((r) => r.method === 'POST').map((r) => new URL(r.url).pathname)).toEqual(
       expect.arrayContaining(['/api/scans/upload-url', '/api/scans/commit']),
     )
     expect(Math.max(...payloadRequests.map((r) => r.bytes))).toBeLessThan(glb.length)
+  })
+
+  test('the panel shows the Game asset live once the worker has processed it', async () => {
+    const valuable = await payload.findByID({ collection: 'valuables', id: valuableId, depth: 0 })
+    const scanId = valuable.scan as string
+    // One tick of the worker, limited to this Scan.
+    await payload.jobs.run({ queue: 'scans', where: { concurrencyKey: { equals: `scan:${scanId}` } }, silent: true })
+
+    const sha256 = createHash('sha256').update(glb).digest('hex')
+    const panel = page.getByTestId('scan-panel')
+    // The panel reloads every 5 s while the upload is pending.
+    await expect(panel.getByTestId('scan-live')).toContainText(`sha256 ${sha256.slice(0, 12)}`, { timeout: 15_000 })
+    await expect(panel.getByTestId('scan-pending')).toContainText('No upload pending.')
+
+    const scan = await payload.findByID({ collection: 'scans', id: scanId, depth: 0 })
+    expect(scan.gameAsset).toMatchObject({ size: glb.length, sha256 })
+    expect(await exists(scan.gameAsset!.key!)).toBe(true)
+    expect(await exists(`incoming/${uploadId}`)).toBe(false)
   })
 
   test('shows no Scan panel on an AUDIO Valuable', async () => {

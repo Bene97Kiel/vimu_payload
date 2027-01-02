@@ -83,6 +83,17 @@ async function cleanup() {
   })
   const valuableIds = valuables.docs.map((doc) => doc.id)
   if (valuableIds.length > 0) {
+    // Commits queue Game asset jobs; nothing runs them in this file.
+    const scans = await payload.find({
+      collection: 'scans',
+      where: { valuable: { in: valuableIds } },
+      depth: 0,
+      pagination: false,
+    })
+    await payload.delete({
+      collection: 'payload-jobs',
+      where: { concurrencyKey: { in: scans.docs.map((scan) => `scan:${scan.id}`) } },
+    })
     await payload.delete({ collection: 'scans', where: { valuable: { in: valuableIds } } })
     await payload.delete({ collection: 'valuables', where: { id: { in: valuableIds } } })
   }

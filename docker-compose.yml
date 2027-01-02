@@ -81,6 +81,28 @@ services:
         aliases:
           - ${S3_HOST:?set in .env}
 
+  # Scan processing (scan-storage-spec §3.1, §3.5): the same code and config as Payload,
+  # running only the jobs on the `scans` queue. Rebuild after package changes:
+  # `docker compose up -d --build worker`.
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - caddy
+    env_file:
+      - .env
+    environment:
+      # DATABASE_URL as seen from inside Docker, if it differs from Payload's
+      # (for example mongodb://host.docker.internal:27017/<db> when Mongo runs on the host).
+      DATABASE_URL: ${WORKER_DATABASE_URL:-${DATABASE_URL}}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    volumes:
+      # The checkout's code, so the worker runs what Payload runs without a rebuild.
+      - ./src:/app/src:ro
+
   # Uncomment the following to use postgres
   # postgres:
   #   restart: always

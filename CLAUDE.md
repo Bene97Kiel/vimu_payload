@@ -5,10 +5,10 @@ Start with `.claude/skills/payload/SKILL.md` for a quick reference, then see `.c
 
 ## Architecture
 
-Read `architecture/ARCHITECTURE.md` before planning, recommending or implementing changes. It documents how this Payload backend, the Flutter collector app and storage fit together, plus the known risks and next steps. `architecture/vimu-system-architecture.excalidraw` is the matching diagram.
+Read `architecture/ARCHITECTURE.md` before planning, recommending or implementing changes. It documents how this Payload backend, the Flutter collector app and storage fit together, plus the known risks and next steps. `architecture/vimu-system-overview.excalidraw` (apps, backend and stores) and `architecture/vimu-system-architecture.excalidraw` (components) are the matching diagrams.
 
 - Plans and recommendations should fit the architecture described there, or say explicitly where and why they depart from it.
-- When a change alters the architecture (collections, access rules, endpoints, auth, storage, app integration), update `ARCHITECTURE.md` in the same change and note if the diagram needs updating.
+- When a change alters the architecture (collections, access rules, endpoints, auth, storage, app integration), update `ARCHITECTURE.md` in the same change and note if the diagrams need updating.
 - Use the vocabulary in `GLOSSARY.md` (Scan, Rendition, Game asset, Preview, Poster, UserValuable, Grant, Owner).
 - Respect the decisions in `docs/adr/`. Planned work on Scan storage and delivery is specified in `architecture/scan-storage-spec.md` and not implemented yet.
 

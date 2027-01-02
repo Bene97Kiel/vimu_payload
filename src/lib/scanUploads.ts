@@ -190,9 +190,10 @@ const isUploaded = async (uploadId: string): Promise<boolean> => {
 
 /**
  * `POST /api/scans/commit` with `{ uploadId }`, after the browser's `PUT`
- * finished. Records the upload as the Scan's pending one, state `queued`, and
- * returns `{ scanId, pending }`. A newer commit replaces an older pending
- * upload; committing the same upload again changes nothing.
+ * finished. Records the upload as the Scan's pending one, state `queued`,
+ * queues the Game asset job for the worker, and returns `{ scanId, pending }`.
+ * A newer commit replaces an older pending upload; committing the same upload
+ * again changes nothing.
  */
 export const commitEndpoint: Endpoint = {
   path: '/commit',
@@ -236,6 +237,12 @@ export const commitEndpoint: Endpoint = {
       },
       depth: 0,
       overrideAccess: true,
+    })
+
+    await req.payload.jobs.queue({
+      task: 'processGameAsset',
+      input: { scanId: String(updated.id), uploadId },
+      queue: 'scans',
     })
 
     return Response.json({ scanId: updated.id, pending: updated.pending })

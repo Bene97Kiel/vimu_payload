@@ -1,0 +1,4 @@
+# Text files use LF in the repository and in every checkout, on every OS.
+# Payload, Prettier and the other tools write LF, so a CRLF checkout
+# (core.autocrlf=true on Windows) showed line-ending-only changes.
+* text=auto eol=lf
