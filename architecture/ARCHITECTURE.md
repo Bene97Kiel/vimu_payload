@@ -4,7 +4,7 @@
 > **Backend:** `vimu_payload` @ `dev` (`8997dbc`)
 > **App:** `Collector_App/vimu_collector_app/collector_app` @ `develop` (`0dad6b0`)
 > **Diagrams:** [`vimu-system-overview.excalidraw`](./vimu-system-overview.excalidraw) shows the big picture: the collector app, the Payload backend, the worker and the data stores, and who talks to whom. [`vimu-system-architecture.excalidraw`](./vimu-system-architecture.excalidraw) shows the components, endpoints and flows. Open them at [excalidraw.com](https://excalidraw.com) (File → Open) or with the VS Code *Excalidraw* extension.
-> **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); ordinary images live in it (#29); the `scans` collection exists (§3.4, #30); Providers upload a Game asset into `vimu-private/incoming/` from the Scan panel (§3.5, #31); the `worker` container checks it is a GLB and makes it live, with a Grant for the Provider (§3.6, #32). No Preview or Poster yet.
+> **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); ordinary images live in it (#29); the `scans` collection exists (§3.4, #30); Providers upload a Game asset into `vimu-private/incoming/` from the Scan panel (§3.5, #31); the `worker` container checks it is a GLB and makes it live, with a Grant for the Provider (§3.6, #32), together with a generated Preview and Poster in `vimu-public/scans/`, and sets the Valuable's `scanReady` (§3.6, #34). The app doesn't show Previews yet (#35).
 > **Planned, not implemented:** the rest of Scan storage and delivery. See §9, [`scan-storage-spec.md`](./scan-storage-spec.md) and the ADRs in [`docs/adr/`](../docs/adr/).
 
 This document describes the system **as it is implemented today**. It is not a target design. Use it as the starting point for planning further work. When the architecture changes, update this file and the diagrams in the same PR.
@@ -52,9 +52,9 @@ flowchart LR
     WEB --> CORE
   end
 
-  WK[worker container<br/>payload jobs:run --queue scans]
+  WK[worker container<br/>payload jobs:run --queue scans<br/>gltfpack + Playwright Chromium]
   DB[(MongoDB)]
-  FS[(Garage behind Caddy<br/>vimu-public/media, vimu-private)]
+  FS[(Garage behind Caddy<br/>vimu-public/media + scans, vimu-private)]
   SMTP[Gmail SMTP]
   OSM[OSM tile server]
   FBS[(Firebase Storage bucket<br/>orphaned)]
@@ -126,7 +126,7 @@ flowchart LR
 ## 3. Payload CMS backend
 
 **Location:** this repo (`vimu_payload`)
-**Stack:** Node 22.23.5 (pinned in `package.json` `engines`, the `Dockerfile` and `docker-compose.yml`), Next.js 16.4 (App Router), Payload 3.94.2 (every `@payloadcms/*` package on the same version), TypeScript, `@payloadcms/db-mongodb`, `@payloadcms/email-nodemailer`, `@payloadcms/richtext-lexical`, `sharp`. Everything runs as one Node process on port 3000.
+**Stack:** Node 22.23.5 (pinned in `package.json` `engines`, the `Dockerfile` and `docker-compose.yml`), Next.js 16.4 (App Router), Payload 3.94.2 (every `@payloadcms/*` package on the same version), TypeScript, `@payloadcms/db-mongodb`, `@payloadcms/email-nodemailer`, `@payloadcms/richtext-lexical`, `sharp`. Everything runs as one Node process on port 3000. The Scan worker (§3.6) runs the same code and adds glTF Transform, `draco3dgltf`, Playwright and the native gltfpack.
 
 ### 3.1 HTTP surface
 
@@ -179,20 +179,20 @@ All collections also have `id`, `createdAt` and `updatedAt`. Relationships are s
 | `media` (upload, stored in `vimu-public/media/` by `@payloadcms/storage-s3`) | alt, filename, mimeType, filesize, **url** (on the files address), width/height, prefix (`media`) | `user? → users` | read: public · write: provider or admin |
 | `providers` | name | `user → users` | read: public · write: provider or admin |
 | `sites` | title, time, address, isAvailable, location (point) | `provider → providers`, `image? → media`, `logo? → media` | read: public · write: provider or admin |
-| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed), `scanPanel` (a `ui` field, not stored: the Scan panel, §3.5) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
-| `scans` (plain collection, not an upload collection, [ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)) | One group per Rendition: `gameAsset` {key, size, sha256, triangles, textures[]{width, height}, warnings[]}, `source` {key, size, filename}, `preview` {key, size, triangles, replacedByAdmin}, `poster` {key}; plus `pending` {uploadId, rendition `game-asset\|source\|preview`, state `queued\|processing\|failed` (indexed), step, startedAt, warnings[], problems[]{message, hint}} | `valuable → valuables` (required, **unique**: one Scan per Valuable) | read: public, but a logged-in provider sees only the Scans of their own Valuables (`valuable.provider.user`) · `gameAsset`, `source`, `pending` fields: admins and the Valuable's Provider only (`canReadPrivateScanFields`, also when populated through a Valuable) · create/update/delete: nobody through the API; the server writes with the Local API and `overrideAccess` · hidden from the `/admin` nav for clients |
+| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed; set by the worker, §3.6), `scanPanel` (a `ui` field, not stored: the Scan panel, §3.5) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
+| `scans` (plain collection, not an upload collection, [ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)) | One group per Rendition: `gameAsset` {key, size, sha256, triangles, textures[]{width, height}, warnings[]}, `source` {key, size, filename}, `preview` {key, url, size, triangles, replacedByAdmin}, `poster` {key, url}; `url` is virtual (not stored): the public URL built from `key` with `publicFileUrl` on every read; plus `pending` {uploadId, rendition `game-asset\|source\|preview`, state `queued\|processing\|failed` (indexed), step, startedAt, warnings[], problems[]{message, hint}} | `valuable → valuables` (required, **unique**: one Scan per Valuable) | read: public, but a logged-in provider sees only the Scans of their own Valuables (`valuable.provider.user`) · `gameAsset`, `source`, `pending` fields: admins and the Valuable's Provider only (`canReadPrivateScanFields`, also when populated through a Valuable) · create/update/delete: nobody through the API; the server writes with the Local API and `overrideAccess` · hidden from the `/admin` nav for clients |
 | `categories` | name (`"More"` is a special catch-all that `/top` always appends) | `icon → media` | read: public · write: provider or admin |
 | `user-valuables` | origin `acquired\|granted` (server-set, clients always get `acquired`; the worker creates Grants, §3.6), price and paymentStatus `Pending\|Completed\|Failed` (server-set, admin-only to change), paymentMethod `Stripe\|Paypal` (required for paid acquisitions) | `user → users` (set from `req.user` by the `beforeChange` hook), `valuable → valuables` | read: own records (admin: all) · create: any logged-in user · update/delete: admin |
 
 Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`. Scan helpers are in `src/access/scans.ts`: `canReadPrivateScanFields`, `mayUploadScan`, `providerUserOfValuable` (cached per request on `req.context`) and `serverOnly`.
 
-The first upload request creates a Valuable's Scan (§3.5); the worker makes its Game asset live (§3.6). Nothing sets `scanReady` yet (it waits for the Preview and Poster, #34), and it doesn't filter the geo routes yet (#35).
+The first upload request creates a Valuable's Scan (§3.5); the worker makes its Game asset, Preview and Poster live together and then sets the Valuable's `scanReady` (§3.6). `scanReady` doesn't filter the geo routes yet (#35).
 
 ### 3.5 Scan uploads
 
 Built in [#31](https://github.com/Bene97Kiel/vimu_payload/issues/31) (spec §3.4, §3.6, §3.7). Only the Game asset can be uploaded so far; Source and the admin Preview replacement come later.
 
-- **Scan panel** (`src/components/ScanPanel.tsx`): a `ui` field on the Valuable's edit view, hidden for AUDIO and MOVIE (and asking to save first on a new Valuable). It shows the live Renditions and the pending upload (state, step, warnings, problems), reloads every 5 s while an upload is queued or processing, and gives admins and providers a `.glb` file picker with a progress bar.
+- **Scan panel** (`src/components/ScanPanel.tsx`): a `ui` field on the Valuable's edit view, hidden for AUDIO and MOVIE (and asking to save first on a new Valuable). It shows the live Renditions (Game asset size, triangles and SHA-256; the Preview's size and triangles with a link to its `.glb`; the Poster as a thumbnail linking to the image, both on the files address, #34) and the pending upload (state, step, warnings, problems), reloads every 5 s while an upload is queued or processing, and gives admins and providers a `.glb` file picker with a progress bar.
 - **`POST /api/scans/upload-url`** `{ valuableId, rendition: 'game-asset', filename, size }` → `{ uploadId, url, expiresAt, scanId }`. Checks, in order: admin or provider role (else 403), the Valuable exists (404), the caller is an admin or the user of the Valuable's Provider (`mayUploadScan`, else 403), the subtype has a Scan (400 `no_scan`), the Rendition is `game-asset` (400), the filename ends in `.glb` (400 `wrong_type`), the size is 1 byte to 500 MB (MiB, 400 `too_large`). Then it creates the Scan if there is none and links it (`valuables.scan`), and signs one `PUT` to `vimu-private/incoming/<uploadId>`, valid 15 minutes, with `content-length` signed, so the store refuses any other size.
 - **The browser `PUT`s the file straight to the S3 address** (CORS: the admin origin `NEXT_PUBLIC_SERVER_URL`, §4.1). Payload never receives the bytes.
 - **`POST /api/scans/commit`** `{ uploadId }` → `{ scanId, pending }`. Checks the role and the caller's right to the Scan's Valuable (403), that the file is in `incoming/` (409 `not_uploaded`), then sets `pending` to `{ uploadId, rendition, state: queued }`, clearing step, warnings and problems, and queues the Game asset job (§3.6). The newest commit wins; committing the same upload again changes nothing.
@@ -202,20 +202,23 @@ Built in [#31](https://github.com/Bene97Kiel/vimu_payload/issues/31) (spec §3.4
 
 ### 3.6 Scan processing (worker)
 
-Built in [#32](https://github.com/Bene97Kiel/vimu_payload/issues/32) (spec §3.1, §3.5 steps 1–3 and 6–7, ADR 0003). The Game asset limits (#33), the Preview and Poster (#34) and retries (#36) are not built yet.
+Built in [#32](https://github.com/Bene97Kiel/vimu_payload/issues/32) (spec §3.1, §3.5 steps 1–3 and 6–7, ADR 0003) and [#34](https://github.com/Bene97Kiel/vimu_payload/issues/34) (spec §3.5 steps 4–7: Preview, Poster, `scanReady`). The Game asset limits (#33), retries with the 10-minute kill of gltfpack and Chromium (#36) and the admin Preview replacement (#40) are not built yet.
 
 - **Payload Jobs.** `jobs` in `payload.config.ts` registers one task, `processGameAsset` (`src/jobs/processGameAsset.ts`), with `enableConcurrencyControl` and the concurrency key `scan:<scanId>` (exclusive): one job at a time per Scan. Commit queues it on the `scans` queue with `{ scanId, uploadId }`. Payload itself never runs jobs (no `autoRun`).
-- **`worker` service** in `docker-compose.yml`: built from `docker/worker.Dockerfile` (`node:22.23.5-bookworm-slim`, glibc, so gltfpack and Playwright can be added; `npm ci` with the repo's `.npmrc`). It runs `npm run worker`, which is `payload jobs:run --queue scans --cron "*/10 * * * * *"`: the same code and config as Payload, checking the queue every 10 s. `./src` is mounted read-only, so it runs the checkout's code; rebuild after package changes (`docker compose up -d --build worker`). `.env` comes in as `env_file`; `WORKER_DATABASE_URL` overrides `DATABASE_URL` when Mongo is reached differently from inside Docker (for example `mongodb://host.docker.internal:27017/<db>` when Mongo runs on the host). `npm run worker` also works on the host.
+- **`worker` service** in `docker-compose.yml`: built from `docker/worker.Dockerfile`: `node:22.23.5-bookworm-slim` (glibc; `npm ci` with the repo's `.npmrc`), plus the **native gltfpack 1.3** (meshoptimizer's `gltfpack-ubuntu.zip` release asset, SHA-256 checked, in `/usr/local/bin`) and **Playwright's Chromium headless shell** with its system libraries (`npx playwright install --with-deps --only-shell chromium`, the build that matches the pinned `playwright` package, in `/ms-playwright`). This keeps the Node pin instead of the Playwright Ubuntu image spec §3.1 names. The image is about 1.9 GB. It runs `npm run worker`, which is `payload jobs:run --queue scans --cron "*/10 * * * * *"`: the same code and config as Payload, checking the queue every 10 s. `./src` is mounted read-only, so it runs the checkout's code; rebuild after package changes (`docker compose up -d --build worker`). `.env` comes in as `env_file`; `WORKER_DATABASE_URL` overrides `DATABASE_URL` when Mongo is reached differently from inside Docker (for example `mongodb://host.docker.internal:27017/<db>` when Mongo runs on the host), and compose sets `GLTFPACK_PATH` to the image's own binary. Limits: `mem_limit: 4g` (the 2.2 M-triangle amphora peaked at about 2.4 GB RSS for Node, gltfpack and Chromium together) and `shm_size: 1gb` for Chromium. `npm run worker` also works on the host, with gltfpack and Chromium installed there (§3.9).
 - **The job**, while `pending.uploadId` is still its upload. Each step is shown in the panel as `processing: <step>`:
   1. `download`: streams `incoming/<uploadId>` to the container's temp disk, computing the SHA-256 on the way.
-  2. `validate`: checks it is a GLB (`src/lib/glb.ts`: magic, glTF version 2, declared length, a readable JSON chunk with `asset.version`).
-  3. `copy`: server-side copy to `vimu-private/scans/<scanId>/game-asset-<revId>.glb`, with `revId` a fresh ULID (`src/lib/ulid.ts`) and `x-amz-copy-source-if-match` set to the ETag it hashed.
-  4. `switch`: one atomic update sets `gameAsset` {key, size, sha256} and clears `pending`, only if the upload is still the pending one. The first time a Scan has a live Game asset, the user of the Valuable's Provider gets a **Grant** (UserValuable `origin: granted`, price 0, Completed, no payment method), unless they already have one for this Valuable.
-  5. Clean up: deletes the incoming file and the previous revision's Game asset.
-- **Superseded uploads.** A job whose upload is no longer pending (a newer commit won, or the Scan is gone) deletes its incoming file and stops. If that happens between copy and switch, it deletes its copy too.
-- **File problems** (not a GLB, damaged, the incoming file gone, or uploaded again during processing): `pending.state = failed` with a message and a hint, the incoming file is deleted, the live version is untouched, no retry.
-- **Our problems** (store, database, crash): `pending.state = failed` with "Processing failed on our side; an admin will look at it.", the incoming file is kept, and the job fails in `payload-jobs` (`retries: 0` until #36).
-- The job's writes to `pending` and the switch go straight to the mongoose model (`payload.db.collections.scans`) with `pending.uploadId` in the filter, because Payload's update can't make a write conditional. The Grant is created with the Local API.
+  2. `validate`: checks it is a GLB (`src/lib/glb.ts`: magic, glTF version 2, declared length, a readable JSON chunk with `asset.version`) and counts its triangles from the JSON chunk (`glbTriangles`: each mesh once, triangle strips and fans included, points and lines not). A GLB without triangles is a file problem.
+  3. `copy`: server-side copy to `vimu-private/scans/<scanId>/game-asset-<revId>.glb`, with `revId` a fresh ULID (`src/lib/ulid.ts`), shared by the three files of this upload, and `x-amz-copy-source-if-match` set to the ETag it hashed.
+  4. `preview` (`src/lib/preview.ts`, recipe from #18): the native gltfpack runs on the Game asset as uploaded with `-si <50 000 ÷ source triangles, at most 1> -sp -noq` (permissive simplification that keeps the export's normals, no quantization; no weld, no regenerated normals). glTF Transform then turns the base colour into a JPEG of at most 2048² (quality 85), only scales other textures down to 2048² in their own format, prunes (a single-colour texture becomes the material's colour), dedups and Draco-compresses (edgebreaker). The result is uploaded to `vimu-public/scans/<scanId>/preview-<revId>.glb`. gltfpack is `GLTFPACK_PATH`, or `gltfpack` on the PATH; if it is missing the job fails with a message that says so.
+  5. `poster` (`src/lib/poster.ts`): headless Chromium (software WebGL: `--use-angle=swiftshader --enable-unsafe-swiftshader`) opens a page with model-viewer 3.2.0, the app's version (vendored in `vendor/model-viewer-3.2.0/`, because the npm package's `postinstall` breaks `npm ci`), at 1024 × 1024 with `minimumRenderScale = 1`. Every request is answered by Playwright's router from local files: the page, model-viewer, the Preview, and the Draco decoder from the `draco3dgltf` package (model-viewer would otherwise fetch it from Google's CDN); anything else is refused and reported. The page waits for model-viewer's `load` event, then for frames that show the model (no fixed sleep), takes `toBlob({ idealAspect: true })` as PNG and retries until it has a non-transparent pixel (up to 2 minutes). sharp fits it into 1024² on white and writes a JPEG (quality 85) to `vimu-public/scans/<scanId>/poster-<revId>.jpg`. The browser is closed in `finally`.
+  6. `switch`: one atomic update sets `gameAsset` {key, size, sha256, triangles}, `preview` {key, size, triangles, `replacedByAdmin: false`} and `poster` {key}, and clears `pending`, only if the upload is still the pending one. The first time a Scan has a live Game asset, the user of the Valuable's Provider gets a **Grant** (UserValuable `origin: granted`, price 0, Completed, no payment method), unless they already have one for this Valuable. Then the Valuable's `scanReady` becomes true if it isn't yet (written to the model directly, like the switch).
+  7. Clean up: deletes the incoming file and the previous revision's Game asset, Preview and Poster, in both buckets.
+- **Superseded uploads.** Every step checks that the upload is still the pending one (a newer commit won, or the Scan is gone). If not, or if the switch finds it replaced, the job deletes everything it stored so far (the Game asset copy, the Preview and the Poster, in both buckets) and its incoming file, and stops.
+- **File problems** (not a GLB, damaged, no triangles, the incoming file gone, or uploaded again during processing): `pending.state = failed` with a message and a hint, the incoming file is deleted, the live version is untouched, no retry.
+- **Our problems** (store, database, gltfpack or Chromium failing, crash): `pending.state = failed` with "Processing failed on our side; an admin will look at it.", everything the job stored is deleted, the incoming file is kept, and the job fails in `payload-jobs` (`retries: 0` until #36). gltfpack refusing a broken file counts as ours until #33's glTF-Validator check rejects such files first.
+- The job's writes to `pending`, the switch and `scanReady` go straight to the mongoose models (`payload.db.collections.*`), the Scan's with `pending.uploadId` in the filter, because Payload's update can't make a write conditional. The Grant is created with the Local API. `src/lib/preview.ts` and `src/lib/poster.ts` are imported only when a job runs; `next.config.ts` keeps glTF Transform and `draco3dgltf` out of Payload's server bundle.
+- **Measured** on the amphora test Scan (240 MB, 2.2 M triangles) in the worker image: Preview 58 920 triangles and 1 019 404 bytes (0.97 MiB), Poster 100 KB; download 3 s, check and copy 1 s, Preview 22 s, Poster 4.5 s; peak about 2.4 GB RSS.
 
 ### 3.7 Auth and email
 
@@ -237,15 +240,20 @@ Built in [#32](https://github.com/Bene97Kiel/vimu_payload/issues/32) (spec §3.1
 | `S3_ENDPOINT`, `S3_HOST`, `S3_PUBLIC_BASE_URL`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Object store addresses and Payload's S3 key (§4.1). Store-neutral names. Payload uses them for `media` (`src/lib/storage.ts`) and logs an error at startup if one is missing. |
 | `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` | Garage's own secrets, used by `garage` and `garage-init` only (§4.1). |
 | `WORKER_DATABASE_URL` (optional) | `DATABASE_URL` for the `worker` container, when Mongo is reached differently from inside Docker (§3.6). |
+| `GLTFPACK_PATH` (optional) | The native gltfpack binary for jobs run on this machine (`npm run test:int`, `npm run worker`); empty means `gltfpack` on the PATH. The `worker` container ignores it and uses its own (§3.6, §3.9). |
 
 `cors: '*'` is set on purpose (see §2.4). The JSDoc in `payload.config.ts` explains why.
 
 ### 3.9 Tests
 
-- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`), Scan upload access and size rules (`scan-uploads.int.spec.ts`), the Game asset job, Grants and the GLB check (`scan-processing.int.spec.ts`, which runs the jobs in-process), media in the object store (`media-storage.int.spec.ts`) and a basic API check.
+- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`), Scan upload access and size rules (`scan-uploads.int.spec.ts`), the Game asset job with its Preview, Poster, joint switch, `scanReady`, Grants, clean-up of old revisions and of superseded uploads in both buckets, the GLB check and the triangle count (`scan-processing.int.spec.ts`, which runs the jobs in-process on GLBs made by `tests/helpers/meshGlb.ts`), media in the object store (`media-storage.int.spec.ts`) and a basic API check.
 - Every test that uploads media or Scan files needs the store running: `docker compose up -d garage garage-init caddy`, with the `.env` addresses pointing at this machine's current LAN IP.
-- The tests share the dev database. Stop the worker container (`docker compose stop worker`) while running `npm run test:int`: it would process the uploads `scan-uploads.int.spec.ts` commits while that file still checks them.
-- `tests/e2e/`: Playwright tests for the admin and frontend, including an upload from the Scan panel through to live (`scan-upload.e2e.spec.ts`, which needs the store and the admin at `http://localhost:3000`, the origin the private bucket's CORS allows; it runs the job itself, so the worker container is optional).
+- Jobs run in-process need what the worker image has, on this machine:
+  - the **native gltfpack 1.3**: the `gltfpack-windows.zip` (or `-macos`/`-ubuntu`) asset of [meshoptimizer's v1.3 release](https://github.com/zeux/meshoptimizer/releases/tag/v1.3), unpacked anywhere, with `GLTFPACK_PATH` in `.env` pointing at the binary (or the binary on the PATH). Without it the job fails with "gltfpack not found";
+  - **Playwright's Chromium**: `npx playwright install chromium` (the same install the e2e tests use).
+- Each Scan job takes a few seconds (gltfpack, then Chromium rendering in software), so `scan-processing.int.spec.ts` allows 2 minutes per test.
+- The tests share the database in `DATABASE_URL`. Stop the worker container (`docker compose stop worker`) while running `npm run test:int`, or point `DATABASE_URL` at a database of its own: the worker would process the uploads `scan-uploads.int.spec.ts` commits while that file still checks them.
+- `tests/e2e/`: Playwright tests for the admin and frontend, including an upload from the Scan panel through to a live Game asset, Preview and Poster with the panel's links (`scan-upload.e2e.spec.ts`, which needs the store and the admin at `http://localhost:3000`, the origin the private bucket's CORS allows; it runs the job itself, so the worker container is optional, but gltfpack is needed as above).
 
 ---
 
@@ -254,12 +262,12 @@ Built in [#32](https://github.com/Bene97Kiel/vimu_payload/issues/32) (spec §3.1
 | Store | What lives there | Accessed by | Notes |
 |---|---|---|---|
 | **MongoDB** | All collection documents | Payload (mongoose adapter); `lib/geo.ts` also aggregates on the raw models | `src/migrations/` has 2 empty placeholder migrations |
-| **Garage** (object store, §4.1) | `vimu-public/media/`: every upload (site images and logos, category icons, valuable images, `.glb` models). `vimu-private/incoming/`: Game assets uploaded from the Scan panel (§3.5), waiting for the worker. `vimu-private/scans/<scanId>/game-asset-<revId>.glb`: live Game assets (§3.6) | Payload through `@payloadcms/storage-s3` (`src/lib/storage.ts`) and `storeClient()` for Scan uploads and the worker; clients read `media/*` from the files address; the admin's browser `PUT`s into `incoming/` | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
+| **Garage** (object store, §4.1) | `vimu-public/media/`: every upload (site images and logos, category icons, valuable images, `.glb` models). `vimu-public/scans/<scanId>/preview-<revId>.glb` and `poster-<revId>.jpg`: live Previews and Posters (§3.6). `vimu-private/incoming/`: Game assets uploaded from the Scan panel (§3.5), waiting for the worker. `vimu-private/scans/<scanId>/game-asset-<revId>.glb`: live Game assets (§3.6) | Payload through `@payloadcms/storage-s3` (`src/lib/storage.ts`) and `storeClient()` for Scan uploads and the worker; clients read `media/*` and `scans/*` from the files address; the admin's browser `PUT`s into `incoming/` | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
 | **Firebase Storage** `collectclient.firebasestorage.app` | Older 3D models (`models/*.glb`) | Nothing at runtime | Orphaned. The app's `cors.json` allows GET from any origin. See §6. |
 
 The local `./media` folder is no longer used (#29). `scripts/upload-local-media.ts` copied the old test images into the store once; the folder can be deleted.
 
-> **Planned:** Previews, Posters and Sources in the store. See §9.
+> **Planned:** Sources in the store. See §9.
 
 ### 4.1 Object store in docker compose
 
@@ -284,9 +292,9 @@ Built in [#28](https://github.com/Bene97Kiel/vimu_payload/issues/28) (spec §3.1
 
 **Scan uploads** (#31): the browser `PUT`s Game assets into `vimu-private/incoming/<uploadId>` with a link Payload signed (§3.5). They expire there after 2 days.
 
-**Scan files** (#32): the worker copies a valid Game asset to `vimu-private/scans/<scanId>/game-asset-<revId>.glb` (a fresh key per write, never overwritten) and deletes the incoming file and the previous revision (§3.6).
+**Scan files** (#32, #34): the worker copies a valid Game asset to `vimu-private/scans/<scanId>/game-asset-<revId>.glb` and writes its Preview and Poster to `vimu-public/scans/<scanId>/preview-<revId>.glb` and `poster-<revId>.jpg` (one fresh `revId` per upload, never overwritten), then deletes the incoming file and the previous revision's three files (§3.6). Previews and Posters are public on the files address (`scans.preview.url`, `scans.poster.url`), with the `scans/*` cache headers above.
 
-**Not yet:** no Previews or Posters (`vimu-public/scans/…`), no Sources, no backups.
+**Not yet:** no Sources, no backups.
 
 ---
 
@@ -301,7 +309,7 @@ The numbers match the `[n]` labels in the diagram.
 5. **Collect.** `CollectController` sends `POST /api/user-valuables?depth=3 {valuable, price, paymentMethod}`. Field access drops client values for `origin`, `price` and `paymentStatus`. The `beforeValidate` hook sets `origin = acquired`, copies `price` from the Valuable and derives `paymentStatus` (`Completed` when free, else `Pending`). The `beforeChange` hook forces `user = req.user.id`. The app navigates to the Vault. **No payment provider is connected.**
 6. **Password reset.** The app sends `POST /api/users/forgot-password`. Payload sends the email, the user opens `/reset-password?token=…`, and the form posts to `/api/users/reset-password`.
 7. **Content management.** A provider or admin logs into `/admin` and manages providers, sites, valuables, categories and media. Data goes to MongoDB and files to `vimu-public/media/`.
-8. **Upload a Game asset.** On a Valuable's page, the Provider (or an admin) picks a `.glb` in the Scan panel. The panel asks `POST /api/scans/upload-url` for a link (the first request creates the Scan), `PUT`s the file to the S3 address with a progress bar, then calls `POST /api/scans/commit`. The Scan's pending upload is now `queued` and the panel shows it (§3.5). Within about 10 s the `worker` picks up the job: the panel shows `processing` with the current step, then the live Game asset. The first time, the Provider gets a Grant (§3.6).
+8. **Upload a Game asset.** On a Valuable's page, the Provider (or an admin) picks a `.glb` in the Scan panel. The panel asks `POST /api/scans/upload-url` for a link (the first request creates the Scan), `PUT`s the file to the S3 address with a progress bar, then calls `POST /api/scans/commit`. The Scan's pending upload is now `queued` and the panel shows it (§3.5). Within about 10 s the `worker` picks up the job: the panel shows `processing` with the current step (downloading, checking, copying, generating the Preview, rendering the Poster, going live), then the live Game asset, Preview and Poster together, with links to the Preview and Poster on the files address. The first time, the Provider gets a Grant, and the Valuable's `scanReady` becomes true (§3.6).
 
 ---
 
@@ -371,18 +379,18 @@ These are starting points for planning, not decisions:
 
 **What changes compared with today:**
 
-- **Storage:** the store itself is built (§4.1). Still planned: using it.
+- **Storage:** the store itself is built (§4.1), and so is most of its use.
   - `vimu-public`: Previews, Posters and ordinary images.
   - `vimu-private`: Game assets, Sources and incoming uploads.
   
-  Ordinary images are already there (§4.1, #29). The fallback store is SeaweedFS.
-- **New service:** `worker` (Payload Jobs on the `scans` queue): built, without gltfpack and Playwright (§3.6, #32).
-- **Data model:** the `scans` collection and `valuables.scan` / `scanReady` are built (§3.4, #30). Still planned: the geo routes showing a Valuable only once its Scan is live (#35).
+  Ordinary images (§4.1, #29), Game assets (#32), Previews and Posters (#34) are already there. Still planned: Sources. The fallback store is SeaweedFS.
+- **New service:** `worker` (Payload Jobs on the `scans` queue): built, with the native gltfpack and Playwright's Chromium (§3.6, #32, #34).
+- **Data model:** the `scans` collection and `valuables.scan` / `scanReady` are built (§3.4, #30), and the worker sets `scanReady` (#34). Still planned: the geo routes showing a Valuable only once its Scan is live (#35).
 - **Uploads:**
   - Providers upload a Game asset on the Valuable's page into `incoming/`, as one presigned `PUT` straight to the store: built (§3.5, #31). Still planned: Source uploads and the admin Preview replacement.
-  - A worker job validates it, generates the Preview and Poster, and switches it live in one update ([ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)). Built: the GLB check, SHA-256, copy, switch with the Grant, and clean-up (§3.6, #32). Still planned: the Game asset limits (#33), the Preview and Poster with `scanReady` (#34), and retries with an admin re-run (#36).
+  - A worker job validates it, generates the Preview and Poster, and switches it live in one update ([ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)). Built: the GLB check, SHA-256, copy, the Preview and Poster, the switch with the Grant and `scanReady`, and clean-up (§3.6, #32, #34). Still planned: the Game asset limits (#33), and retries with the 10-minute kill and an admin re-run (#36).
 - **Downloads:**
-  - The collector app loads Previews and Posters from public URLs.
+  - The collector app loads Previews and Posters from public URLs (`scans.preview.url`, `scans.poster.url` exist; the app uses them with #35).
   - The Godot game lists its owned Game assets (`GET /api/game/assets`) and gets 15-minute presigned links (`GET /api/game/assets/:scanId/link`) after an ownership check ([ADR 0001](../docs/adr/0001-payload-is-the-only-api-for-scans.md)).
   - Providers own their Valuables through Grants ([ADR 0003](../docs/adr/0003-providers-own-their-valuables-through-grants.md)). The worker already creates them (§3.6).
 
@@ -397,13 +405,14 @@ These are starting points for planning, not decisions:
 
 **Backend (`vimu_payload`)**
 - `docker-compose.yml`: Payload, MongoDB, `garage`, `garage-init`, `caddy`, `worker`
-- `docker/worker.Dockerfile`: the worker image; `.dockerignore`: keeps host files and secrets out of image builds
+- `docker/worker.Dockerfile`: the worker image (gltfpack, Playwright's Chromium); `.dockerignore`: keeps host files and secrets out of image builds
 - `docker/garage.toml`, `docker/Caddyfile`: store and proxy config (no secrets)
 - `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check; `scripts/upload-local-media.ts`: one-off copy of old local media into the store
 - `src/lib/storage.ts`: `media` storage in the object store, public file URLs, and Payload's S3 client (`storeClient()`)
 - `src/lib/scanUploads.ts`: Scan upload endpoints (sign and commit) and their rules
 - `src/components/ScanPanel.tsx`: the Scan panel on a Valuable's edit view
-- `src/jobs/processGameAsset.ts`: the Game asset job (worker); `src/lib/glb.ts`: GLB check; `src/lib/ulid.ts`: revision ids
+- `src/jobs/processGameAsset.ts`: the Game asset job (worker); `src/lib/glb.ts`: GLB check and triangle count; `src/lib/ulid.ts`: revision ids
+- `src/lib/preview.ts`: Preview generation (gltfpack, glTF Transform); `src/lib/poster.ts`: Poster rendering (model-viewer in headless Chromium); `vendor/model-viewer-3.2.0/`: the vendored model-viewer bundle it serves
 - `src/payload.config.ts`: collections, adapters, CORS, email, jobs
 - `src/collections/*.ts`: data model and access rules; `src/collections/Users/emails.ts`: email templates
 - `src/access/roles.ts`: role helpers; `src/access/scans.ts`: Scan field access, upload access (`mayUploadScan`) and server-only fields
@@ -411,7 +420,7 @@ These are starting points for planning, not decisions:
 - `src/app/(payload)/api/geo/**/route.ts`: custom geo endpoints
 - `src/app/(frontend)/{verify-email,reset-password}/page.tsx`: email link pages
 - `src/payload-types.ts`: generated types (`pnpm generate:types`)
-- `tests/int/*.int.spec.ts`: integration tests
+- `tests/int/*.int.spec.ts`: integration tests; `tests/helpers/meshGlb.ts`: small textured GLBs for the Scan job tests
 
 **App (`collector_app`)**
 - `lib/main.dart`: bootstrap (Firebase init, GetStorage, AuthController)
