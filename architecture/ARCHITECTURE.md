@@ -4,7 +4,7 @@
 > **Backend:** `vimu_payload` @ `dev` (`8997dbc`)
 > **App:** `Collector_App/vimu_collector_app/collector_app` @ `develop` (`0dad6b0`)
 > **Diagram:** [`vimu-system-architecture.excalidraw`](./vimu-system-architecture.excalidraw). Open it at [excalidraw.com](https://excalidraw.com) (File → Open) or with the VS Code *Excalidraw* extension.
-> **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); nothing writes to it yet.
+> **Built so far for Scan storage:** the object store (Garage behind Caddy) runs in docker compose (§4.1, #28); ordinary images live in it (#29); the `scans` collection exists (§3.4, #30); Providers upload a Game asset into `vimu-private/incoming/` from the Scan panel (§3.5, #31). Nothing processes uploads yet.
 > **Planned, not implemented:** the rest of Scan storage and delivery. See §9, [`scan-storage-spec.md`](./scan-storage-spec.md) and the ADRs in [`docs/adr/`](../docs/adr/).
 
 This document describes the system **as it is implemented today**. It is not a target design. Use it as the starting point for planning further work. When the architecture changes, update this file and the diagram in the same PR.
@@ -130,6 +130,7 @@ flowchart LR
 |---|---|---|
 | REST API (auto-generated, full CRUD per collection) | `src/app/(payload)/api/[...slug]/route.ts` | App (auth, user-valuables, providers, media files), admin UI |
 | Custom geo routes `/api/geo/*` | `src/app/(payload)/api/geo/**/route.ts` | App (all discovery screens) |
+| Scan upload endpoints `POST /api/scans/upload-url`, `POST /api/scans/commit` (§3.5) | `src/lib/scanUploads.ts`, registered on the `scans` collection | Scan panel in `/admin` |
 | Admin UI `/admin` | `src/app/(payload)/admin/**` | Providers and admins (browser) |
 | Web pages `/verify-email`, `/reset-password` | `src/app/(frontend)/**` | Users clicking email links |
 | GraphQL `/api/graphql`, `/api/graphql-playground` | `src/app/(payload)/api/graphql*` | Nobody (on by default) |
@@ -174,24 +175,36 @@ All collections also have `id`, `createdAt` and `updatedAt`. Relationships are s
 | `media` (upload, stored in `vimu-public/media/` by `@payloadcms/storage-s3`) | alt, filename, mimeType, filesize, **url** (on the files address), width/height, prefix (`media`) | `user? → users` | read: public · write: provider or admin |
 | `providers` | name | `user → users` | read: public · write: provider or admin |
 | `sites` | title, time, address, isAvailable, location (point) | `provider → providers`, `image? → media`, `logo? → media` | read: public · write: provider or admin |
-| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
+| `valuables` | title, type `Artefact\|Sight`, subtype? (14 values), data{title, artist?, year?, description?}, tags[]{tag}, price, location (point), **scanReady** (default false, indexed), `scanPanel` (a `ui` field, not stored: the Scan panel, §3.5) | `site → sites`, `provider → providers`, `publisher → users`, `category → categories`, `images[].image → media`, `mediaFiles[].file → media` (the app treats `[0]` as the `.glb`), **`scan? → scans`** | read: public · write: provider or admin · `scan` and `scanReady`: set only by the server (field access `serverOnly`; read-only in `/admin`) |
 | `scans` (plain collection, not an upload collection, [ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)) | One group per Rendition: `gameAsset` {key, size, sha256, triangles, textures[]{width, height}, warnings[]}, `source` {key, size, filename}, `preview` {key, size, triangles, replacedByAdmin}, `poster` {key}; plus `pending` {uploadId, rendition `game-asset\|source\|preview`, state `queued\|processing\|failed` (indexed), step, startedAt, warnings[], problems[]{message, hint}} | `valuable → valuables` (required, **unique**: one Scan per Valuable) | read: public, but a logged-in provider sees only the Scans of their own Valuables (`valuable.provider.user`) · `gameAsset`, `source`, `pending` fields: admins and the Valuable's Provider only (`canReadPrivateScanFields`, also when populated through a Valuable) · create/update/delete: nobody through the API; the server writes with the Local API and `overrideAccess` · hidden from the `/admin` nav for clients |
 | `categories` | name (`"More"` is a special catch-all that `/top` always appends) | `icon → media` | read: public · write: provider or admin |
 | `user-valuables` | origin `acquired\|granted` (server-set, clients always get `acquired`), price and paymentStatus `Pending\|Completed\|Failed` (server-set, admin-only to change), paymentMethod `Stripe\|Paypal` (required for paid acquisitions) | `user → users` (set from `req.user` by the `beforeChange` hook), `valuable → valuables` | read: own records (admin: all) · create: any logged-in user · update/delete: admin |
 
-Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`. Scan helpers are in `src/access/scans.ts`: `canReadPrivateScanFields`, `providerUserOfValuable` (cached per request on `req.context`) and `serverOnly`.
+Access helpers are in `src/access/roles.ts`: `isProviderOrAdmin`, `isAdmin`, `isAdminField`. Scan helpers are in `src/access/scans.ts`: `canReadPrivateScanFields`, `mayUploadScan`, `providerUserOfValuable` (cached per request on `req.context`) and `serverOnly`.
 
-Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will. `scanReady` doesn't filter the geo routes yet (#35).
+The first upload request creates a Valuable's Scan (§3.5). Nothing processes uploads yet (#32). `scanReady` doesn't filter the geo routes yet (#35).
 
-### 3.5 Auth and email
+### 3.5 Scan uploads
+
+Built in [#31](https://github.com/Bene97Kiel/vimu_payload/issues/31) (spec §3.4, §3.6, §3.7). Only the Game asset can be uploaded so far; Source and the admin Preview replacement come later.
+
+- **Scan panel** (`src/components/ScanPanel.tsx`): a `ui` field on the Valuable's edit view, hidden for AUDIO and MOVIE (and asking to save first on a new Valuable). It shows the live Renditions and the pending upload (state, step, warnings, problems), reloads every 5 s while an upload is queued or processing, and gives admins and providers a `.glb` file picker with a progress bar.
+- **`POST /api/scans/upload-url`** `{ valuableId, rendition: 'game-asset', filename, size }` → `{ uploadId, url, expiresAt, scanId }`. Checks, in order: admin or provider role (else 403), the Valuable exists (404), the caller is an admin or the user of the Valuable's Provider (`mayUploadScan`, else 403), the subtype has a Scan (400 `no_scan`), the Rendition is `game-asset` (400), the filename ends in `.glb` (400 `wrong_type`), the size is 1 byte to 500 MB (MiB, 400 `too_large`). Then it creates the Scan if there is none and links it (`valuables.scan`), and signs one `PUT` to `vimu-private/incoming/<uploadId>`, valid 15 minutes, with `content-length` signed, so the store refuses any other size.
+- **The browser `PUT`s the file straight to the S3 address** (CORS: the admin origin `NEXT_PUBLIC_SERVER_URL`, §4.1). Payload never receives the bytes.
+- **`POST /api/scans/commit`** `{ uploadId }` → `{ scanId, pending }`. Checks the role and the caller's right to the Scan's Valuable (403), that the file is in `incoming/` (409 `not_uploaded`), then sets `pending` to `{ uploadId, rendition, state: queued }`, clearing step, warnings and problems. The newest commit wins; committing the same upload again changes nothing. No job is queued yet (#32).
+- **Upload ids** are `<scanId>.<rendition>.<uuid>`. Only Payload's key can write into `incoming/`, so an object there proves the server signed that id for that Scan and Rendition; nothing is stored between sign and commit.
+- Errors are `{ errors: [{ message, code }] }`. Anonymous callers get 403 too, like the rest of Payload.
+- Payload's S3 client for this is `storeClient()` in `src/lib/storage.ts`, with the same settings as the `media` plugin.
+
+### 3.6 Auth and email
 
 - Payload's built-in auth on `users` signs JWTs with `PAYLOAD_SECRET`. `role` is included in the JWT.
 - `auth.verify` is on, so a new account has to verify its email before it can log in. `auth.forgotPassword` is on too. Email HTML comes from `src/collections/Users/emails.ts`, and the links are built from `serverURL` (`NEXT_PUBLIC_SERVER_URL`).
 - `/verify-email` calls `payload.verifyEmail()` on the server. `/reset-password` is a client form that posts to `/api/users/reset-password`.
-- **Admins.** An admin is any user with `role: admin`. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD` at startup when the database has no admin (see §3.6). After that, admins manage roles in `/admin`; only admins can set `role`. Any logged-in user can open `/admin` (no `access.admin` rule), which is intended for the planned provider self-onboarding.
+- **Admins.** An admin is any user with `role: admin`. The first admin comes from `ADMIN_EMAIL` / `ADMIN_PASSWORD` at startup when the database has no admin (see §3.7). After that, admins manage roles in `/admin`; only admins can set `role`. Any logged-in user can open `/admin` (no `access.admin` rule), which is intended for the planned provider self-onboarding.
 - Email goes through nodemailer with Gmail (`AUTH_EMAIL` / `AUTH_PASSWORD`, an app password). `skipVerify: true` skips the SMTP check at boot.
 
-### 3.6 Configuration (`.env`)
+### 3.7 Configuration (`.env`)
 
 | Variable | Purpose |
 |---|---|
@@ -205,11 +218,11 @@ Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will.
 
 `cors: '*'` is set on purpose (see §2.4). The JSDoc in `payload.config.ts` explains why.
 
-### 3.7 Tests
+### 3.8 Tests
 
-- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`), media in the object store (`media-storage.int.spec.ts`) and a basic API check.
-- Every test that uploads media needs the store running: `docker compose up -d garage garage-init caddy`, with the `.env` addresses pointing at this machine's current LAN IP.
-- `tests/e2e/`: Playwright tests for the admin and frontend.
+- `tests/int/`: Vitest integration tests for access control, geo endpoints, user-valuables ownership, Scan access (`scans.int.spec.ts`), Scan upload access and size rules (`scan-uploads.int.spec.ts`), media in the object store (`media-storage.int.spec.ts`) and a basic API check.
+- Every test that uploads media or Scan files needs the store running: `docker compose up -d garage garage-init caddy`, with the `.env` addresses pointing at this machine's current LAN IP.
+- `tests/e2e/`: Playwright tests for the admin and frontend, including an upload from the Scan panel (`scan-upload.e2e.spec.ts`, which needs the store and the admin at `http://localhost:3000`, the origin the private bucket's CORS allows).
 
 ---
 
@@ -218,7 +231,7 @@ Nothing creates Scans yet: the upload endpoints (#31) and the worker (#32) will.
 | Store | What lives there | Accessed by | Notes |
 |---|---|---|---|
 | **MongoDB** | All collection documents | Payload (mongoose adapter); `lib/geo.ts` also aggregates on the raw models | `src/migrations/` has 2 empty placeholder migrations |
-| **Garage** (object store, §4.1) | `vimu-public/media/`: every upload (site images and logos, category icons, valuable images, `.glb` models). `vimu-private`: empty | Payload through `@payloadcms/storage-s3` (`src/lib/storage.ts`); clients read `media/*` from the files address | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
+| **Garage** (object store, §4.1) | `vimu-public/media/`: every upload (site images and logos, category icons, valuable images, `.glb` models). `vimu-private/incoming/`: Game assets uploaded from the Scan panel (§3.5), waiting for processing | Payload through `@payloadcms/storage-s3` (`src/lib/storage.ts`) and `storeClient()` for Scan uploads; clients read `media/*` from the files address; the admin's browser `PUT`s into `incoming/` | Runs in docker compose behind Caddy. One copy on one node; no backups yet. |
 | **Firebase Storage** `collectclient.firebasestorage.app` | Older 3D models (`models/*.glb`) | Nothing at runtime | Orphaned. The app's `cors.json` allows GET from any origin. See §6. |
 
 The local `./media` folder is no longer used (#29). `scripts/upload-local-media.ts` copied the old test images into the store once; the folder can be deleted.
@@ -246,7 +259,9 @@ Built in [#28](https://github.com/Bene97Kiel/vimu_payload/issues/28) (spec §3.1
 
 **Media** (#29): `media` uploads go through Payload (sharp, no `clientUploads`, spec §3.3) into `vimu-public/media/<filename>`. `disablePayloadAccessControl: true`, so each doc's `url` is `S3_PUBLIC_BASE_URL/media/<encoded filename>` and Payload never serves the file. Deleting a media doc deletes its object.
 
-**Not yet:** no Scan files, no worker, no backups.
+**Scan uploads** (#31): the browser `PUT`s Game assets into `vimu-private/incoming/<uploadId>` with a link Payload signed (§3.5). They expire there after 2 days.
+
+**Not yet:** no processed Scan files (`scans/<scanId>/…`), no worker, no backups.
 
 ---
 
@@ -261,6 +276,7 @@ The numbers match the `[n]` labels in the diagram.
 5. **Collect.** `CollectController` sends `POST /api/user-valuables?depth=3 {valuable, price, paymentMethod}`. Field access drops client values for `origin`, `price` and `paymentStatus`. The `beforeValidate` hook sets `origin = acquired`, copies `price` from the Valuable and derives `paymentStatus` (`Completed` when free, else `Pending`). The `beforeChange` hook forces `user = req.user.id`. The app navigates to the Vault. **No payment provider is connected.**
 6. **Password reset.** The app sends `POST /api/users/forgot-password`. Payload sends the email, the user opens `/reset-password?token=…`, and the form posts to `/api/users/reset-password`.
 7. **Content management.** A provider or admin logs into `/admin` and manages providers, sites, valuables, categories and media. Data goes to MongoDB and files to `vimu-public/media/`.
+8. **Upload a Game asset.** On a Valuable's page, the Provider (or an admin) picks a `.glb` in the Scan panel. The panel asks `POST /api/scans/upload-url` for a link (the first request creates the Scan), `PUT`s the file to the S3 address with a progress bar, then calls `POST /api/scans/commit`. The Scan's pending upload is now `queued` and the panel shows it (§3.5). Nothing processes it yet.
 
 ---
 
@@ -338,7 +354,7 @@ These are starting points for planning, not decisions:
 - **New service:** `worker` (Payload Jobs on the `scans` queue, with gltfpack and Playwright).
 - **Data model:** the `scans` collection and `valuables.scan` / `scanReady` are built (§3.4, #30). Still planned: the geo routes showing a Valuable only once its Scan is live (#35).
 - **Uploads:**
-  - Providers upload a Game asset (and optionally a Source) on the Valuable's page. Each file goes as one presigned `PUT` straight to the store, never through Payload.
+  - Providers upload a Game asset on the Valuable's page into `incoming/`, as one presigned `PUT` straight to the store: built (§3.5, #31). Still planned: Source uploads and the admin Preview replacement.
   - A worker job validates it, generates the Preview and Poster, and switches it live in one update ([ADR 0002](../docs/adr/0002-scans-bypass-payload-upload-collections.md)).
 - **Downloads:**
   - The collector app loads Previews and Posters from public URLs.
@@ -358,10 +374,12 @@ These are starting points for planning, not decisions:
 - `docker-compose.yml`: Payload, MongoDB, `garage`, `garage-init`, `caddy`
 - `docker/garage.toml`, `docker/Caddyfile`: store and proxy config (no secrets)
 - `scripts/garage-init.mjs`: store setup; `scripts/check-object-store.ts`: end-to-end store check; `scripts/upload-local-media.ts`: one-off copy of old local media into the store
-- `src/lib/storage.ts`: `media` storage in the object store and public file URLs
+- `src/lib/storage.ts`: `media` storage in the object store, public file URLs, and Payload's S3 client (`storeClient()`)
+- `src/lib/scanUploads.ts`: Scan upload endpoints (sign and commit) and their rules
+- `src/components/ScanPanel.tsx`: the Scan panel on a Valuable's edit view
 - `src/payload.config.ts`: collections, adapters, CORS, email
 - `src/collections/*.ts`: data model and access rules; `src/collections/Users/emails.ts`: email templates
-- `src/access/roles.ts`: role helpers; `src/access/scans.ts`: Scan field access and server-only fields
+- `src/access/roles.ts`: role helpers; `src/access/scans.ts`: Scan field access, upload access (`mayUploadScan`) and server-only fields
 - `src/lib/geo.ts`: `$geoNear` helpers
 - `src/app/(payload)/api/geo/**/route.ts`: custom geo endpoints
 - `src/app/(frontend)/{verify-email,reset-password}/page.tsx`: email link pages

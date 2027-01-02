@@ -1,10 +1,15 @@
 import type { Payload } from 'payload'
+import { S3Client, type S3ClientConfig } from '@aws-sdk/client-s3'
 import { s3Storage } from '@payloadcms/storage-s3'
 
 /** Public bucket: Previews, Posters and ordinary images (scan-storage-spec §3.2). */
 export const PUBLIC_BUCKET = 'vimu-public'
 /** Key prefix of ordinary images in `vimu-public`. */
 export const MEDIA_PREFIX = 'media'
+/** Private bucket: Game assets, Sources and browser uploads (scan-storage-spec §3.2). */
+export const PRIVATE_BUCKET = 'vimu-private'
+/** Key prefix of browser uploads in `vimu-private`. Garage deletes them after 2 days. */
+export const INCOMING_PREFIX = 'incoming'
 
 const STORE_ENV = [
   'S3_ENDPOINT',
@@ -23,6 +28,27 @@ export const publicFileUrl = (key: string): string => {
   const base = (process.env.S3_PUBLIC_BASE_URL ?? '').replace(/\/+$/, '')
   return `${base}/${key.split('/').map(encodeURIComponent).join('/')}`
 }
+
+/** S3 client settings shared by the `media` plugin and our own Scan code. */
+const storeClientConfig = (): S3ClientConfig => ({
+  // Payload signs with the public S3 address and reaches it through Caddy,
+  // which has that hostname as a network alias inside Docker (ADR 0001).
+  endpoint: process.env.S3_ENDPOINT || '',
+  region: process.env.S3_REGION || '',
+  credentials: {
+    accessKeyId: process.env.S3_ACCESS_KEY_ID || '',
+    secretAccessKey: process.env.S3_SECRET_ACCESS_KEY || '',
+  },
+  forcePathStyle: true,
+  // Garage 2.5 rejects the AWS SDK's default extra checksums (spec §3.8).
+  requestChecksumCalculation: 'WHEN_REQUIRED',
+  responseChecksumValidation: 'WHEN_REQUIRED',
+})
+
+let client: S3Client | undefined
+
+/** Payload's S3 client, for Scan files (signing uploads, checking `incoming/`). */
+export const storeClient = (): S3Client => (client ??= new S3Client(storeClientConfig()))
 
 /**
  * Stores `media` uploads (and any resized versions) in `vimu-public/media/`
@@ -44,20 +70,7 @@ export const mediaStorage = () =>
           publicFileUrl(`${prefix || MEDIA_PREFIX}/${filename}`),
       },
     },
-    config: {
-      // Payload signs with the public S3 address and reaches it through Caddy,
-      // which has that hostname as a network alias inside Docker (ADR 0001).
-      endpoint: process.env.S3_ENDPOINT || '',
-      region: process.env.S3_REGION || '',
-      credentials: {
-        accessKeyId: process.env.S3_ACCESS_KEY_ID || '',
-        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY || '',
-      },
-      forcePathStyle: true,
-      // Garage 2.5 rejects the AWS SDK's default extra checksums (spec §3.8).
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    },
+    config: storeClientConfig(),
   })
 
 /**

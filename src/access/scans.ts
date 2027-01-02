@@ -68,5 +68,19 @@ export const canReadPrivateScanFields: FieldAccess = async ({ req, doc }) => {
   return ownerId !== null && ownerId === String(user.id)
 }
 
+/**
+ * Who may upload a Scan file for a Valuable (scan-storage-spec §3.4, §3.8):
+ * admins, and the Provider of the Valuable. Everyone else gets 403.
+ */
+export const mayUploadScan = async (req: PayloadRequest, valuable: unknown): Promise<boolean> => {
+  const { user } = req
+  if (!user) return false
+  if (user.role === 'admin') return true
+  if (user.role !== 'provider') return false
+
+  const ownerId = await providerUserOfValuable(req, valuable)
+  return ownerId !== null && ownerId === String(user.id)
+}
+
 /** For fields only the server sets (through the Local API with `overrideAccess`). */
 export const serverOnly: FieldAccess = () => false
