@@ -18,6 +18,8 @@ const STEP_LABELS: Record<string, string> = {
   download: 'downloading the file',
   validate: 'checking the file',
   copy: 'copying the file',
+  preview: 'generating the Preview',
+  poster: 'rendering the Poster',
   switch: 'going live',
 }
 
@@ -29,6 +31,9 @@ const formatBytes = (bytes?: number | null) => {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+const formatTriangles = (triangles?: number | null) =>
+  triangles ? `, ${triangles.toLocaleString('en-US')} triangles` : ''
 
 const errorMessage = async (response: Response) => {
   const body = await response.json().catch(() => null)
@@ -147,7 +152,9 @@ export const ScanPanel: React.FC = () => {
   const busy = upload.phase === 'uploading' || upload.phase === 'committing'
   const pending = scan?.pending
   const gameAsset = scan?.gameAsset
-  const hasLive = Boolean(gameAsset?.key || scan?.preview?.key || scan?.poster?.key)
+  const preview = scan?.preview
+  const poster = scan?.poster
+  const hasLive = Boolean(gameAsset?.key || preview?.key || poster?.key)
 
   return (
     <div className="field-type scan-panel" data-testid="scan-panel" style={{ marginBottom: 'var(--base)' }}>
@@ -164,11 +171,45 @@ export const ScanPanel: React.FC = () => {
                 {gameAsset?.key && (
                   <li>
                     Game asset: {formatBytes(gameAsset.size)}
+                    {formatTriangles(gameAsset.triangles)}
                     {gameAsset.sha256 ? `, sha256 ${gameAsset.sha256.slice(0, 12)}…` : ''}
                   </li>
                 )}
-                {scan?.preview?.key && <li>Preview: {formatBytes(scan.preview.size)}</li>}
-                {scan?.poster?.key && <li>Poster</li>}
+                {preview?.key && (
+                  <li>
+                    Preview: {formatBytes(preview.size)}
+                    {formatTriangles(preview.triangles)}
+                    {preview.url && (
+                      <>
+                        {' '}
+                        (
+                        <a href={preview.url} target="_blank" rel="noreferrer" data-testid="scan-preview-link">
+                          download .glb
+                        </a>
+                        )
+                      </>
+                    )}
+                  </li>
+                )}
+                {poster?.key && (
+                  <li>
+                    Poster
+                    {poster.url && (
+                      <div style={{ marginTop: 'calc(var(--base) * 0.25)' }}>
+                        <a href={poster.url} target="_blank" rel="noreferrer" data-testid="scan-poster-link">
+                          {/* eslint-disable-next-line @next/next/no-img-element -- a file on the files address, not a Next image */}
+                          <img
+                            src={poster.url}
+                            alt="Poster of the live Scan"
+                            width={160}
+                            height={160}
+                            style={{ display: 'block', border: '1px solid var(--theme-elevation-150)' }}
+                          />
+                        </a>
+                      </div>
+                    )}
+                  </li>
+                )}
               </ul>
             ) : (
               <p style={{ margin: 0 }}>Nothing live yet.</p>

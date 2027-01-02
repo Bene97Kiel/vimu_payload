@@ -363,6 +363,10 @@ export interface Scan {
      */
     key?: string | null;
     /**
+     * Public URL on the files address.
+     */
+    url?: string | null;
+    /**
      * Bytes.
      */
     size?: number | null;
@@ -374,6 +378,10 @@ export interface Scan {
      * Object key in the store.
      */
     key?: string | null;
+    /**
+     * Public URL on the files address.
+     */
+    url?: string | null;
   };
   pending?: {
     uploadId?: string | null;
@@ -770,6 +778,7 @@ export interface ScansSelect<T extends boolean = true> {
     | T
     | {
         key?: T;
+        url?: T;
         size?: T;
         triangles?: T;
         replacedByAdmin?: T;
@@ -778,6 +787,7 @@ export interface ScansSelect<T extends boolean = true> {
     | T
     | {
         key?: T;
+        url?: T;
       };
   pending?:
     | T

@@ -4,14 +4,15 @@ import { createHash } from 'node:crypto'
 import { getPayload, type Payload } from 'payload'
 
 import config from '../../src/payload.config.js'
-import { PRIVATE_BUCKET, storeClient } from '../../src/lib/storage.js'
-import { testGlb } from '../helpers/glb'
+import { PRIVATE_BUCKET, PUBLIC_BUCKET, publicFileUrl, storeClient } from '../../src/lib/storage.js'
+import { meshGlb } from '../helpers/meshGlb'
 import { login } from '../helpers/login'
 
 // Needs the store (`docker compose up -d garage garage-init caddy`) and the admin
 // served at NEXT_PUBLIC_SERVER_URL (http://localhost:3000), the origin the
 // private bucket's CORS rule allows. The worker's job is run from this test, so
-// the worker container need not run (if it does, either may process the upload).
+// the worker container need not run (if it does, either may process the upload);
+// it needs the native gltfpack and Playwright's Chromium (ARCHITECTURE.md §3.9).
 
 const SERVER = 'http://localhost:3000'
 const provider = { email: 'scan-upload-e2e@test.local', password: 'test1234' }
@@ -22,10 +23,11 @@ let page: Page
 let valuableId: string
 let audioValuableId: string
 const created: { categoryId?: string; mediaId?: string } = {}
-const glb = testGlb(256 * 1024)
+let glb: Buffer
 let uploadId: string | undefined
 
-const deleteKey = (key: string) => storeClient().send(new DeleteObjectCommand({ Bucket: PRIVATE_BUCKET, Key: key }))
+const deleteKey = (key: string, bucket = PRIVATE_BUCKET) =>
+  storeClient().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
 
 const exists = async (key: string) => {
   try {
@@ -48,10 +50,12 @@ async function cleanup() {
   if (ids.length > 0) {
     const scans = await payload.find({ collection: 'scans', where: { valuable: { in: ids } }, depth: 0 })
     for (const scan of scans.docs) {
-      const listed = await storeClient().send(
-        new ListObjectsV2Command({ Bucket: PRIVATE_BUCKET, Prefix: `scans/${scan.id}/` }),
-      )
-      await Promise.all((listed.Contents ?? []).map((object) => deleteKey(object.Key!)))
+      for (const bucket of [PRIVATE_BUCKET, PUBLIC_BUCKET]) {
+        const listed = await storeClient().send(
+          new ListObjectsV2Command({ Bucket: bucket, Prefix: `scans/${scan.id}/` }),
+        )
+        await Promise.all((listed.Contents ?? []).map((object) => deleteKey(object.Key!, bucket)))
+      }
       await payload.delete({ collection: 'payload-jobs', where: { concurrencyKey: { equals: `scan:${scan.id}` } } })
     }
     await payload.delete({ collection: 'user-valuables', where: { valuable: { in: ids } } })
@@ -72,6 +76,7 @@ test.describe('Scan panel', () => {
 
   test.beforeAll(async ({ browser }) => {
     payload = await getPayload({ config })
+    glb = await meshGlb({ rings: 64, segments: 128, texture: [512, 512] })
     await cleanup()
 
     const user = await payload.create({
@@ -170,7 +175,7 @@ test.describe('Scan panel', () => {
     expect(Math.max(...payloadRequests.map((r) => r.bytes))).toBeLessThan(glb.length)
   })
 
-  test('the panel shows the Game asset live once the worker has processed it', async () => {
+  test('the panel shows the Game asset, Preview and Poster live once the worker has processed it', async () => {
     const valuable = await payload.findByID({ collection: 'valuables', id: valuableId, depth: 0 })
     const scanId = valuable.scan as string
     // One tick of the worker, limited to this Scan.
@@ -183,9 +188,22 @@ test.describe('Scan panel', () => {
     await expect(panel.getByTestId('scan-pending')).toContainText('No upload pending.')
 
     const scan = await payload.findByID({ collection: 'scans', id: scanId, depth: 0 })
-    expect(scan.gameAsset).toMatchObject({ size: glb.length, sha256 })
+    expect(scan.gameAsset).toMatchObject({ size: glb.length, sha256, triangles: 64 * 128 * 2 })
     expect(await exists(scan.gameAsset!.key!)).toBe(true)
     expect(await exists(`incoming/${uploadId}`)).toBe(false)
+
+    // The panel links to the live Preview and Poster on the files address.
+    const live = panel.getByTestId('scan-live')
+    await expect(live).toContainText(`Preview: `)
+    await expect(live).toContainText('16,384 triangles')
+    await expect(panel.getByTestId('scan-preview-link')).toHaveAttribute('href', publicFileUrl(scan.preview!.key!))
+    await expect(panel.getByTestId('scan-poster-link')).toHaveAttribute('href', publicFileUrl(scan.poster!.key!))
+    const poster = panel.getByTestId('scan-poster-link').locator('img')
+    await expect(poster).toHaveAttribute('src', publicFileUrl(scan.poster!.key!))
+    await expect.poll(() => poster.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1024)
+    const preview = await page.request.get(publicFileUrl(scan.preview!.key!))
+    expect(preview.status()).toBe(200)
+    expect((await preview.body()).length).toBe(scan.preview!.size)
   })
 
   test('shows no Scan panel on an AUDIO Valuable', async () => {
