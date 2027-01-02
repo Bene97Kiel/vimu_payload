@@ -2,6 +2,7 @@ import type { CollectionConfig, Field } from 'payload'
 
 import { canReadPrivateScanFields } from '../access/scans'
 import { commitEndpoint, uploadUrlEndpoint } from '../lib/scanUploads'
+import { publicFileUrl } from '../lib/storage'
 
 const keyField: Field = {
   name: 'key',
@@ -16,6 +17,21 @@ const sizeField: Field = {
 }
 
 const trianglesField: Field = { name: 'triangles', type: 'number' }
+
+/**
+ * Public URL of a live file in `vimu-public`, built from its key on every read
+ * (`S3_PUBLIC_BASE_URL`), never stored. The app (#35) and the game API (#39)
+ * read it from here.
+ */
+const urlField: Field = {
+  name: 'url',
+  type: 'text',
+  virtual: true,
+  admin: { readOnly: true, description: 'Public URL on the files address.' },
+  hooks: {
+    afterRead: [({ siblingData }) => (siblingData?.key ? publicFileUrl(siblingData.key) : null)],
+  },
+}
 
 const messagesField = (name: string, extra: Field[] = []): Field => ({
   name,
@@ -102,6 +118,7 @@ export const Scans: CollectionConfig = {
       type: 'group',
       fields: [
         keyField,
+        urlField,
         sizeField,
         trianglesField,
         { name: 'replacedByAdmin', type: 'checkbox', defaultValue: false },
@@ -110,7 +127,7 @@ export const Scans: CollectionConfig = {
     {
       name: 'poster',
       type: 'group',
-      fields: [keyField],
+      fields: [keyField, urlField],
     },
     {
       name: 'pending',
